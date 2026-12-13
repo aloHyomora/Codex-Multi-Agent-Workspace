@@ -4,6 +4,7 @@ import type { Run } from '../src/store.ts';
 import type { Workflow } from '../src/workflow-types.ts';
 import { api } from './api.ts';
 import { WorkflowPane } from './workflows.tsx';
+import { LanguageContext, languageKey, statusLabel, useTranslation, type Language, type Translate } from './i18n.ts';
 import './style.css';
 
 type Event = { sequence: number; method: string; at: string; data: Record<string, unknown> };
@@ -16,10 +17,6 @@ type State = { projects: string[]; runs: Run[]; workflows: Workflow[]; activeId?
 type Stream = { type: 'delta'; runId: string; turnId: string; text: string };
 const initial: State = { projects: [], runs: [], workflows: [], sequence: 0 };
 
-const statuses: Record<Run['status'], string> = {
-  ready: 'Ready', running: 'Running', completed: 'Completed', paused: 'Paused',
-  awaiting_approval: 'Needs approval', rejected: 'Rejected', needs_review: 'Needs review',
-};
 const eventLabels: Record<string, string> = {
   'run/created': 'Task created', 'run/status': 'Task status', 'run/approval': 'Approval decision',
   'run/pauseRequested': 'Pause requested', 'thread/start': 'Session opened', 'thread/resume': 'Session resumed',
@@ -32,10 +29,24 @@ const shortId = (id: string) => id.slice(-8);
 const number = (value: number) => new Intl.NumberFormat('en').format(value);
 
 function Badge({ status }: { status: Run['status'] }) {
-  return <span className={'badge ' + status}><i />{statuses[status]}</span>;
+  const t = useTranslation();
+  return <span className={'badge ' + status}><i />{statusLabel(t, status)}</span>;
 }
 
-function App() {
+function Dashboard() {
+  const [language, setLanguage] = useState<Language>(() => {
+    try { return localStorage.getItem(languageKey) === 'en' ? 'en' : 'ko'; }
+    catch { return 'ko'; }
+  });
+  useEffect(() => {
+    document.documentElement.lang = language;
+    try { localStorage.setItem(languageKey, language); } catch { /* preference is still available for this page */ }
+  }, [language]);
+  return <LanguageContext.Provider value={language}><App language={language} setLanguage={setLanguage} /></LanguageContext.Provider>;
+}
+
+function App({ language, setLanguage }: { language: Language; setLanguage: (language: Language) => void }) {
+  const t = useTranslation();
   const [state, setState] = useState(initial);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState('');
@@ -150,121 +161,127 @@ function App() {
 
   return <div className="shell">
     <aside className="rail">
-      <div className="brand"><div className="brand-mark" aria-hidden="true">›_</div><div><strong>Codex</strong><small>WORKSPACE</small></div></div>
+      <div className="brand"><div className="brand-mark" aria-hidden="true">›_</div><div><strong>Codex</strong><small>{t('WORKSPACE')}</small></div></div>
       <div className="rail-section">
-        <span className="rail-label">WORKSPACE</span>
-        <button className={'nav ' + (view === 'board' ? 'current' : '')} onClick={() => setView('board')}><span aria-hidden="true">▦</span> Task board</button>
+        <span className="rail-label">{t('WORKSPACE')}</span>
+        <button className={'nav ' + (view === 'board' ? 'current' : '')} onClick={() => setView('board')}><span aria-hidden="true">▦</span> {t('Task board')}</button>
         <button className={'nav ' + (view === 'activity' ? 'current' : '')} onClick={() => {
           setView('activity');
           if (!selectedRun && runs[0]) setSelected(runs[0].id);
-        }}><span aria-hidden="true">≋</span> Run activity</button>
-        <button className={'nav ' + (view === 'workflows' ? 'current' : '')} onClick={() => setView('workflows')}><span aria-hidden="true">⇄</span> Workflows</button>
+        }}><span aria-hidden="true">≋</span> {t('Run activity')}</button>
+        <button className={'nav ' + (view === 'workflows' ? 'current' : '')} onClick={() => setView('workflows')}><span aria-hidden="true">⇄</span> {t('Workflows')}</button>
       </div>
       <div className="rail-section">
-        <div className="rail-projects"><span className="rail-label">PROJECTS</span><button aria-label="Register project" className="rail-add" onClick={() => { setError(''); setModal('project'); }}>+</button></div>
+        <div className="rail-projects"><span className="rail-label">{t('PROJECTS')}</span><button aria-label={t('Register project')} className="rail-add" onClick={() => { setError(''); setModal('project'); }}>+</button></div>
         {state.projects.map(path => <button key={path} title={path} onClick={() => selectProject(path)}
           className={'nav project ' + (activeProject === path ? 'selected-project' : '')}><i />{title(path)}</button>)}
-        {!state.projects.length && <button className="nav" onClick={() => { setError(''); setModal('project'); }}>+ Register a project</button>}
+        {!state.projects.length && <button className="nav" onClick={() => { setError(''); setModal('project'); }}>+ {t('Register a project')}</button>}
       </div>
-      <div className="rail-footer"><i /> Local workspace</div>
+      <div className="rail-footer"><i /> {t('Local workspace')}</div>
     </aside>
     <main>
-      <header className="top"><div>Workspace <span>/</span> <strong>{activeProject ? title(activeProject) : 'Projects'}</strong></div>
-        <span className={'connection ' + (connected ? 'online' : '')}><i />{connected ? 'Live' : 'Reconnecting'}</span>
+      <header className="top"><div>{t('Workspace')} <span>/</span> <strong>{activeProject ? title(activeProject) : t('Projects')}</strong></div>
+        <div className="top-controls">
+          <select aria-label={t('Language')} value={language} onChange={event => setLanguage(event.target.value as Language)}>
+            <option value="ko" lang="ko">한국어</option>
+            <option value="en" lang="en">English</option>
+          </select>
+          <span className={'connection ' + (connected ? 'online' : '')}><i />{connected ? t('Live') : t('Reconnecting')}</span>
+        </div>
       </header>
       <div className="content">
         <div className="heading">
-          <div><div className="kicker">{activeProject ? 'PROJECT OVERVIEW' : 'WORKSPACE OVERVIEW'}</div>
-            <h1>{view === 'board' ? 'Task board' : view === 'activity' ? 'Run activity' : 'Workflows'}</h1>
+          <div><div className="kicker">{activeProject ? t('PROJECT OVERVIEW') : t('WORKSPACE OVERVIEW')}</div>
+            <h1>{view === 'board' ? t('Task board') : view === 'activity' ? t('Run activity') : t('Workflows')}</h1>
           </div>
           {(view !== 'workflows' || !activeProject) && <button className="primary" onClick={() => { setError(''); setModal(activeProject ? 'task' : 'project'); }}>
-            <b aria-hidden="true">+</b> {activeProject ? 'New task' : 'Register project'}
+            <b aria-hidden="true">+</b> {activeProject ? t('New task') : t('Register project')}
           </button>}
         </div>
-        {error && !modal && <div className="error" role="alert">{error}<button onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
+        {error && !modal && <div className="error" role="alert">{t(error)}<button onClick={() => setError('')} aria-label={t('Dismiss error')}>×</button></div>}
         {view === 'workflows' ? <WorkflowPane key={activeProject} cwd={activeProject}
           workflows={state.workflows.filter(workflow => workflow.cwd === activeProject)} active={state.activeWorkflow}
           blocked={!!state.activeId} pausing={!!state.pausing} sequence={state.sequence} refresh={refresh} stream={stream} /> : <>
         {view === 'board' && <>
-          <section aria-label="Project metrics" className="metrics">
+          <section aria-label={t('Project metrics')} className="metrics">
             {labels.map(([label, value, tone]) => <article key={tone} className={'metric ' + tone}>
-              <span>{label}</span><strong>{value}</strong>
-              {tone === 'completion' && <progress aria-label="Completion" max={100} value={progress} />}
+              <span>{t(label)}</span><strong>{value}</strong>
+              {tone === 'completion' && <progress aria-label={t('Completion')} max={100} value={progress} />}
             </article>)}
           </section>
-          <section aria-label="Kanban board" className="board">
+          <section aria-label={t('Kanban board')} className="board">
             {columns.map(column => {
               const cards = runs.filter(column.check);
-              return <section className={'column ' + column.tone} key={column.label}>
-                <header><i /><h2>{column.label}</h2><span>{cards.length}</span></header>
+              return <section className={'column ' + column.tone} key={column.tone}>
+                <header><i /><h2>{t(column.label)}</h2><span>{cards.length}</span></header>
                 {cards.length ? cards.map(run => <button className={'card ' + (selectedRun?.id === run.id ? 'selected-card' : '')}
                   key={run.id} onClick={() => { setSelected(run.id); setTab('activity'); }} aria-pressed={selectedRun?.id === run.id}>
                   <Badge status={run.id === state.activeId ? 'running' : run.status} />
                   <span className="card-title">{run.prompts[0]}</span>
-                  <span className="card-agent"><i />{run.agentName}<span>·</span>{run.role}</span>
-                </button>) : <div className="empty-column">No tasks</div>}
+                  <span className="card-agent"><i />{run.agentName}<span>·</span>{t(run.role)}</span>
+                </button>) : <div className="empty-column">{t('No tasks')}</div>}
               </section>;
             })}
           </section>
         </>}
-        {view === 'activity' && !!runs.length && <label className="choose">Task
+        {view === 'activity' && !!runs.length && <label className="choose">{t('Task')}
           <select value={selectedRun?.id || ''} onChange={event => setSelected(event.target.value)}>
-            <option value="">Select a task</option>
+            <option value="">{t('Select a task')}</option>
             {runs.map(run => <option value={run.id} key={run.id}>{run.prompts[0].slice(0, 100)}</option>)}
           </select>
         </label>}
-        <section className="inspector" aria-label="Task details">
+        <section className="inspector" aria-label={t('Task details')}>
           <div className="inspect-head">
-            <div><div className="kicker">RUN INSPECTOR</div><h2>{selectedRun ? selectedRun.prompts[0] : 'Task details'}</h2></div>
+            <div><div className="kicker">{t('RUN INSPECTOR')}</div><h2>{selectedRun ? selectedRun.prompts[0] : t('Task details')}</h2></div>
             {selectedRun && <Badge status={selectedRun.status} />}
           </div>
-          {!selectedRun ? <div className="empty-detail">{activeProject ? 'Select a task to inspect its session, activity, and results.' : 'Register a local Git repository to create a task.'}</div> : <>
+          {!selectedRun ? <div className="empty-detail">{activeProject ? t('Select a task to inspect its session, activity, and results.') : t('Register a local Git repository to create a task.')}</div> : <>
             <div className="inspect-actions">
               {selectedRun.status === 'awaiting_approval' && <>
-                <button className="primary" disabled={busy} onClick={() => action(selectedRun.id, 'approve')}>Approve</button>
-                <button className="secondary" disabled={busy} onClick={() => action(selectedRun.id, 'reject')}>Reject</button>
+                <button className="primary" disabled={busy} onClick={() => action(selectedRun.id, 'approve')}>{t('Approve')}</button>
+                <button className="secondary" disabled={busy} onClick={() => action(selectedRun.id, 'reject')}>{t('Reject')}</button>
               </>}
               {selectedRun.id === state.activeId &&
                 <button className="secondary" disabled={busy || state.pausing} onClick={() => action(selectedRun.id, 'pause')}>
-                  {state.pausing ? 'Pausing after turn…' : 'Pause after turn'}
+                  {state.pausing ? t('Pausing after turn…') : t('Pause after turn')}
                 </button>}
               {selectedRun.id !== state.activeId && ['ready', 'paused', 'needs_review', 'running'].includes(selectedRun.status) &&
                 <button className="primary" disabled={busy || !!state.activeId} onClick={() => action(selectedRun.id, 'resume')}>
-                  {selectedRun.status === 'ready' ? 'Run task' : 'Resume'}
+                  {selectedRun.status === 'ready' ? t('Run task') : t('Resume')}
                 </button>}
             </div>
             <div className="run-data">
-              <div><span>Agent</span><strong>{selectedRun.agentName}</strong><small>{selectedRun.role}</small></div>
-              <div><span>Model</span><strong>{runtimeModel ?? selectedRun.model ?? 'Default'}</strong><small>Codex App Server</small></div>
-              <div><span>Context</span><strong>{latestUsage ? latestUsage.percent.toFixed(1) + '%' : '—'}</strong>
-                <small>{latestUsage ? number(latestUsage.tokens) + ' / ' + number(latestUsage.window) : 'No usage reported'}</small></div>
-              <div><span>Compactions</span><strong>{compactions ?? 0} / {selectedRun.settings.maxCompactions}</strong>
-                <small>{selectedRun.settings.threshold}% threshold</small></div>
+              <div><span>{t('Agent')}</span><strong>{selectedRun.agentName}</strong><small>{t(selectedRun.role)}</small></div>
+              <div><span>{t('Model')}</span><strong>{runtimeModel ?? selectedRun.model ?? t('Default')}</strong><small>Codex App Server</small></div>
+              <div><span>{t('Context')}</span><strong>{latestUsage ? latestUsage.percent.toFixed(1) + '%' : '—'}</strong>
+                <small>{latestUsage ? number(latestUsage.tokens) + ' / ' + number(latestUsage.window) : t('No usage reported')}</small></div>
+              <div><span>{t('Compactions')}</span><strong>{compactions ?? 0} / {selectedRun.settings.maxCompactions}</strong>
+                <small>{selectedRun.settings.threshold}% {t('threshold')}</small></div>
             </div>
             <div className="tabs">
-              <button className={tab === 'activity' ? 'active-tab' : ''} onClick={() => setTab('activity')}>Activity</button>
-              <button className={tab === 'sessions' ? 'active-tab' : ''} onClick={() => setTab('sessions')}>Sessions & results</button>
+              <button className={tab === 'activity' ? 'active-tab' : ''} onClick={() => setTab('activity')}>{t('Activity')}</button>
+              <button className={tab === 'sessions' ? 'active-tab' : ''} onClick={() => setTab('sessions')}>{t('Sessions & results')}</button>
             </div>
             {tab === 'activity' ? <div className="inspect-body">
               {state.activeId === selectedRun.id && stream?.runId === selectedRun.id &&
-                <div className="output" aria-label="Live model response">{stream.text}</div>}
+                <div className="output" aria-label={t('Live model response')}>{stream.text}</div>}
               <div className="timeline">
                 {[...activity].reverse().map(event => <div key={event.sequence}><time>{new Date(event.at.replace(' ', 'T') + 'Z').toLocaleTimeString([], { hour12: false })}</time>
-                  <i /><strong>{eventLabels[event.method]}</strong><span>{activityText(event)}</span></div>)}
-                {!activity.length && <p>No execution events yet.</p>}
+                  <i /><strong>{t(eventLabels[event.method])}</strong><span>{activityText(event, t)}</span></div>)}
+                {!activity.length && <p>{t('No execution events yet.')}</p>}
               </div>
             </div> : <div className="inspect-body">
               <div className="results">
-                <h3>Sessions</h3>
-                {inspected?.operations.filter(operation => operation.kind === 'start').map(operation => <code key={operation.position}>{operation.remoteId ?? 'Pending'}</code>)}
-                {!inspected?.operations.some(operation => operation.kind === 'start') && <p>No sessions yet.</p>}
-                {inspected?.handoffs.map(handoff => <p key={handoff.previousThreadId}>{handoff.stage === 2 ? 'Resumed' : 'Pending'}
-                  {' · '}{shortId(handoff.previousThreadId)} → {handoff.nextThreadId ? shortId(handoff.nextThreadId) : 'pending'}</p>)}
-                <h3>Results</h3>
+                <h3>{t('Sessions')}</h3>
+                {inspected?.operations.filter(operation => operation.kind === 'start').map(operation => <code key={operation.position}>{operation.remoteId ?? t('Pending')}</code>)}
+                {!inspected?.operations.some(operation => operation.kind === 'start') && <p>{t('No sessions yet.')}</p>}
+                {inspected?.handoffs.map(handoff => <p key={handoff.previousThreadId}>{handoff.stage === 2 ? t('Resumed') : t('Pending')}
+                  {' · '}{shortId(handoff.previousThreadId)} → {handoff.nextThreadId ? shortId(handoff.nextThreadId) : t('pending')}</p>)}
+                <h3>{t('Results')}</h3>
                 {inspected?.operations.filter(operation => operation.answer).map(operation =>
                   <div className="output" key={operation.position}>{operation.answer}</div>)}
-                {activity.filter(event => event.method === 'command/result').map(event => <p key={event.sequence}>{activityText(event)}</p>)}
-                {!inspected?.operations.some(operation => operation.answer) && <p>No model results yet.</p>}
+                {activity.filter(event => event.method === 'command/result').map(event => <p key={event.sequence}>{activityText(event, t)}</p>)}
+                {!inspected?.operations.some(operation => operation.answer) && <p>{t('No model results yet.')}</p>}
               </div>
             </div>}
           </>}
@@ -274,38 +291,38 @@ function App() {
     </main>
     {modal && <div className="backdrop" onKeyDown={event => { if (event.key === 'Escape' && !busy) closeDialog(); }}>
       <section className="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
-        <header><h2 id="dialog-title">{modal === 'project' ? 'Register project' : 'New task'}</h2>
-          <button className="close" aria-label="Close dialog" disabled={busy} onClick={closeDialog}>×</button></header>
+        <header><h2 id="dialog-title">{modal === 'project' ? t('Register project') : t('New task')}</h2>
+          <button className="close" aria-label={t('Close dialog')} disabled={busy} onClick={closeDialog}>×</button></header>
         <form onSubmit={submit}>
-          {modal === 'project' ? <label>Local Git repository path<input name="cwd" placeholder="/path/to/repository" required autoFocus /></label> : <>
-            <label>Goal<textarea name="goal" rows={3} maxLength={20000} required autoFocus /></label>
-            <label>Follow-up <small>Optional</small><textarea name="followUp" rows={2} maxLength={15000} /></label>
-            <div className="fields"><label>Agent name<input name="agentName" defaultValue="Codex" maxLength={60} /></label>
-              <label>Role<select name="role" defaultValue="Developer">{['Developer', 'Planner', 'PM', 'QA'].map(role => <option key={role}>{role}</option>)}</select></label></div>
-            <label>Model<input name="model" placeholder="Codex default" maxLength={100} /></label>
-            <div className="fields"><label>Context threshold (%)<input name="threshold" type="number" min="0.01" max="100" step="any" defaultValue="40" required /></label>
-              <label>Compaction limit<input name="maxCompactions" type="number" min="0" step="1" defaultValue="5" required /></label></div>
-            <label className="checkbox"><input name="approval" type="checkbox" /> Require approval before execution</label>
+          {modal === 'project' ? <label>{t('Local Git repository path')}<input name="cwd" placeholder="/path/to/repository" required autoFocus /></label> : <>
+            <label>{t('Goal')}<textarea name="goal" rows={3} maxLength={20000} required autoFocus /></label>
+            <label>{t('Follow-up')} <small>{t('Optional')}</small><textarea name="followUp" rows={2} maxLength={15000} /></label>
+            <div className="fields"><label>{t('Agent name')}<input name="agentName" defaultValue="Codex" maxLength={60} /></label>
+              <label>{t('Role')}<select name="role" defaultValue="Developer">{['Developer', 'Planner', 'PM', 'QA'].map(role => <option key={role} value={role}>{t(role)}</option>)}</select></label></div>
+            <label>{t('Model')}<input name="model" placeholder={t('Codex default')} maxLength={100} /></label>
+            <div className="fields"><label>{t('Context threshold (%)')}<input name="threshold" type="number" min="0.01" max="100" step="any" defaultValue="40" required /></label>
+              <label>{t('Compaction limit')}<input name="maxCompactions" type="number" min="0" step="1" defaultValue="5" required /></label></div>
+            <label className="checkbox"><input name="approval" type="checkbox" /> {t('Require approval before execution')}</label>
           </>}
-          {error && <div className="error" role="alert">{error}</div>}
-          <footer><button className="secondary" type="button" disabled={busy} onClick={closeDialog}>Cancel</button>
-            <button className="primary" disabled={busy}>{busy ? 'Saving…' : modal === 'project' ? 'Register' : 'Create task'}</button></footer>
+          {error && <div className="error" role="alert">{t(error)}</div>}
+          <footer><button className="secondary" type="button" disabled={busy} onClick={closeDialog}>{t('Cancel')}</button>
+            <button className="primary" disabled={busy}>{busy ? t('Saving…') : modal === 'project' ? t('Register') : t('Create task')}</button></footer>
         </form>
       </section>
     </div>}
   </div>;
 }
 
-function activityText(event: Event) {
+function activityText(event: Event, t: Translate) {
   const data = event.data;
   if (data.reason) return String(data.reason);
-  if (event.method === 'command/result') return 'Shell check · ' + String(data.status) +
-    (typeof data.exitCode === 'number' ? ' · exit ' + data.exitCode : '');
-  if (typeof data.status === 'string') return statuses[data.status as Run['status']] ?? data.status;
+  if (event.method === 'command/result') return t('Shell check') + ' · ' + statusLabel(t, String(data.status)) +
+    (typeof data.exitCode === 'number' ? ' · ' + t('exit') + ' ' + data.exitCode : '');
+  if (typeof data.status === 'string') return statusLabel(t, data.status);
   if (typeof data.state === 'string') return data.state.replaceAll('-', ' ');
   if (typeof data.compactions === 'number' && event.method === 'context/compactionCompleted') return String(data.compactions);
-  if (typeof data.threadId === 'string') return 'Session ' + shortId(data.threadId);
+  if (typeof data.threadId === 'string') return t('Session') + ' ' + shortId(data.threadId);
   return '';
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(<Dashboard />);

@@ -169,3 +169,7 @@ textarea { resize: vertical; }
 .stage-detail, .workflow-review { margin-top: 9px; }
 .stage-detail h3, .workflow-review h3 { margin-top: 0; }
 @media (max-width: 810px) { .workflow-layout { grid-template-columns: minmax(0, 1fr); } }
+
+.top .top-controls { display: flex; align-items: center; gap: 8px; }
+.top .top-controls > span { margin: 0; }
+.top-controls select { width: auto; padding: 4px 8px; }
