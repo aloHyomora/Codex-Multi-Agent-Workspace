@@ -1,67 +1,66 @@
-import { realpath } from 'node:fs/promises';
-import { once } from 'node:events';
+import { mkdtemp, realpath, rename, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { CodexClient, type RuntimeEvent } from './codex.ts';
+import { Runtime } from './runtime.ts';
+import { ContextManager, contextSettings, type Handoff } from './context.ts';
 
 type Account = { account: { type: string } | null; requiresOpenaiAuth: boolean };
-type Turn = { id: string; status: string; error?: { message: string } };
+
+const log = (entry: object) => console.log(JSON.stringify(entry));
 
 async function run() {
-  const [directory, prompt, ...extra] = process.argv.slice(2);
-  if (!directory || extra.length || (prompt !== undefined && !prompt.trim())) {
-    throw new Error('Usage: node src/main.ts <cwd> [prompt]');
+  const args = process.argv.slice(2);
+  const managed = args[0] === '--context';
+  const outputDirectory = managed ? args[1] : undefined;
+  const [directory, ...prompts] = args.slice(managed ? 2 : 0);
+  if (!directory || (!managed && prompts.length > 1) ||
+      (managed && (!outputDirectory || prompts.length === 0)) || prompts.some(prompt => !prompt.trim())) {
+    throw new Error('Usage: node src/main.ts <cwd> [prompt] | --context <state-directory> <cwd> <prompt> [follow-up ...]');
   }
 
+  const settings = managed && contextSettings(process.env.CONTEXT_THRESHOLD, process.env.CONTEXT_MAX_COMPACTIONS);
   const cwd = await realpath(directory);
   const client = new CodexClient(process.env.CODEX_BIN);
   const cancelled = new AbortController();
   const interrupt = () => cancelled.abort(new Error('Interrupted'));
+  const disconnected = (error: Error) => cancelled.abort(error);
   process.once('SIGINT', interrupt);
+  client.once('disconnect', disconnected);
+  const printEvent = (event: RuntimeEvent) => {
+    if (event.params?.threadId) log(event);
+  };
+  client.on('event', printEvent);
   try {
     await client.initialize();
     const account = await client.request<Account>('account/read', { refreshToken: false });
-    console.log(JSON.stringify({ accountType: account.account?.type ?? null, requiresOpenaiAuth: account.requiresOpenaiAuth }));
-    if (prompt === undefined) return;
+    log({ accountType: account.account?.type ?? null, requiresOpenaiAuth: account.requiresOpenaiAuth });
+    if (!prompts.length) return;
     if (account.account?.type !== 'chatgpt') {
       throw new Error('This live probe requires a ChatGPT login to avoid using API-key billing.');
     }
 
-    const { thread } = await client.request<{ thread: { id: string } }>('thread/start', {
-      cwd, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: true,
-    });
-    console.log(JSON.stringify({ method: 'thread/start', threadId: thread.id }));
-
-    const events: RuntimeEvent[] = [];
-    const collect = (event: RuntimeEvent) => {
-      if (event.params?.threadId !== thread.id) return;
-      if (event.method === 'turn/completed') events.push(event);
-      console.log(JSON.stringify(event));
-    };
-    client.on('event', collect);
-    const disconnected = (error: Error) => cancelled.abort(error);
-    client.once('disconnect', disconnected);
-    try {
-      const { turn } = await client.request<{ turn: Turn }>('turn/start', {
-        threadId: thread.id, input: [{ type: 'text', text: prompt, text_elements: [] }],
-      });
-      console.log(JSON.stringify({ method: 'turn/start', threadId: thread.id, turnId: turn.id }));
-      const signal = AbortSignal.any([AbortSignal.timeout(90_000), cancelled.signal]);
-      for (;;) {
-        const completion = events.map(event => event.params?.turn as Turn)
-          .find(completed => completed.id === turn.id);
-        if (completion) {
-          if (completion.status !== 'completed') {
-            throw new Error(`Turn ${completion.status}: ${completion.error?.message ?? 'no error details'}`);
-          }
-          break;
-        }
-        await once(client, 'event', { signal });
-      }
-    } finally {
-      client.off('event', collect);
-      client.off('disconnect', disconnected);
+    const runtime = new Runtime(client, cwd, cancelled.signal, log);
+    const stateDirectory = settings && outputDirectory
+      ? await mkdtemp(join(await realpath(outputDirectory), 'context-')) : undefined;
+    const initialThread = await runtime.start();
+    const manager = settings && stateDirectory
+      ? new ContextManager(runtime, initialThread, prompts[0], settings, async (handoff: Handoff) => {
+        const path = join(stateDirectory, `handoff-${handoff.previousThreadId}.json`);
+        const temp = path + '.tmp';
+        await writeFile(temp, JSON.stringify({ cwd, settings, ...handoff }, null, 2) + '\n', { mode: 0o600 });
+        await rename(temp, path);
+        log({ method: 'context/handoffSaved', state: handoff.state, path });
+      }, log)
+      : undefined;
+    for (const [index, prompt] of prompts.entries()) {
+      const threadId = manager?.currentThread() ?? initialThread;
+      const turn = await runtime.work(threadId, prompt);
+      await manager?.checkpoint(threadId, prompt, turn, prompts.slice(index + 1));
     }
   } finally {
     process.off('SIGINT', interrupt);
+    client.off('event', printEvent);
+    client.off('disconnect', disconnected);
     client.close();
   }
 }

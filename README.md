@@ -1,6 +1,6 @@
 # Codex Multi-Agent Workspace
 
-로컬 Git 프로젝트의 기획·구현·검증을 Codex 에이전트에 연결하는 개발 관리 도구다. 현재 실제 App Server에 연결하는 단일 세션 CLI를 제공한다.
+로컬 Git 프로젝트의 기획·구현·검증을 Codex 에이전트에 연결하는 개발 관리 도구다. 현재 실제 App Server와 연결되는 읽기 전용 CLI에서 컨텍스트 압축과 스레드 전환을 지원한다.
 
 Node.js 24와 설치된 Codex CLI가 필요하다. 다른 바이너리는 `CODEX_BIN`으로 지정할 수 있다.
 
@@ -10,6 +10,19 @@ node src/main.ts . '도구를 사용하지 말고 WORKSPACE_OK라고 답하세�
 ```
 
 첫 명령은 계정 유형만 확인한다. 두 번째 명령은 기존 ChatGPT 로그인으로 임시 읽기 전용 세션에서 실제 턴을 실행한다. 이벤트는 JSON Lines로 출력하며 실패는 종료 코드 1이다. 이 명령은 Codex 사용량을 소모할 수 있다.
+
+## 컨텍스트 관리 실행
+
+```sh
+mkdir -p .workspace-state
+CONTEXT_THRESHOLD=40 CONTEXT_MAX_COMPACTIONS=5 node src/main.ts \
+  --context .workspace-state . '작업 목표' '후속 지시'
+node --test tests/*.test.ts
+```
+
+환경 변수를 생략하면 40%와 5회를 사용한다. 압축 횟수 0은 임계값에 도달하면 바로 전환한다. 상태 디렉터리 안에 실행별 하위 폴더를 만들고 전환 체크포인트를 저장한다. 파일에는 목표·대화 결과·대기 지시가 포함된다. 실행 도중에 임계값을 넘으면 해당 작업 턴이 끝난 후 처리한다.
+
+새 스레드에서 인계를 자동 실행한다. 프로그램 재시작 시 파일을 읽어 실행을 재개하는 기능은 Phase 3 범위다. [Phase 2 실측](docs/PHASE-2.md)
 
 - [제품 요구사항](PRD.md)
 - [아키텍처](ARCHITECTURE.md)
