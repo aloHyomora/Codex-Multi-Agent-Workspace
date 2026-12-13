@@ -64,3 +64,23 @@ test('pause finishes the current work and resume dispatches only the pending wor
   assert.equal(store.run(run.id).status, 'completed');
   assert.deepEqual(calls, ['start', 'first', 'follow-up']);
 });
+
+
+test('replayed context milestones do not duplicate dashboard events', t => {
+  const { store, directory } = fixture(t);
+  const run = store.createRun(directory, ['goal'], config);
+  const data = { threadId: 'thread', turnId: 'turn', compactions: 1 };
+  for (const method of ['context/usage', 'context/compactionCompleted', 'context/rotationCompleted']) {
+    store.recordEvent(run.id, method, data);
+    store.recordEvent(run.id, method, data);
+  }
+  store.recordEvent(run.id, 'context/usage', { ...data, turnId: 'later' });
+  for (const tokens of [10, 20]) {
+    store.recordEvent(run.id, 'thread/tokenUsage/updated', { ...data, tokens });
+  }
+  const events = store.dashboardRun(run.id).events;
+  assert.equal(events.filter(event => event.method === 'context/usage').length, 2);
+  assert.equal(events.filter(event => event.method === 'context/compactionCompleted').length, 1);
+  assert.equal(events.filter(event => event.method === 'context/rotationCompleted').length, 1);
+  assert.equal(events.filter(event => event.method === 'thread/tokenUsage/updated').length, 2);
+});

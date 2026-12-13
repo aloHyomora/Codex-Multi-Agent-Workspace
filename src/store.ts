@@ -213,6 +213,13 @@ export class Store {
   }
 
   recordEvent(id: string, method: string, data: object) {
+    if (['context/usage', 'context/compactionCompleted', 'context/rotationCompleted'].includes(method) &&
+      'turnId' in data && typeof data.turnId === 'string') {
+      this.db.prepare(`INSERT INTO events(run_id,method,data) SELECT ?,?,?
+        WHERE NOT EXISTS (SELECT 1 FROM events WHERE run_id=? AND method=? AND json_extract(data,'$.turnId')=?)`)
+        .run(id, method, JSON.stringify(data), id, method, data.turnId);
+      return;
+    }
     this.event(id, method, data);
   }
 
