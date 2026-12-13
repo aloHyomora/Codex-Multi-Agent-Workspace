@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { executeRun } from '../src/journal.ts';
+import { Store } from '../src/store.ts';
+
+const config = { threshold: 40, maxCompactions: 5 };
+
+function fixture(t: TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), 'dashboard-test-'));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const calls: string[] = [];
+  const agent = {
+    async start() { calls.push('start'); return 'thread'; },
+    async attach() {},
+    async work(_threadId: string, goal: string) {
+      calls.push(goal);
+      return { id: goal, answer: 'answer: ' + goal, usage: null };
+    },
+    async recoverTurn() { throw new Error('No recovery expected'); },
+    async compact() { throw new Error('No compaction expected'); },
+  };
+  return { directory, store, agent, calls };
+}
+
+test('approval gates dispatch and settings survive inspection', async t => {
+  const { store, directory, agent, calls } = fixture(t);
+  const awaiting = store.createRun(directory, ['goal'], config, { agentName: 'QA bench', role: 'QA', model: 'requested-model' }, true);
+  await assert.rejects(executeRun(store, awaiting, agent, () => {}), /not approved/);
+  assert.deepEqual(calls, []);
+  assert.equal(store.resolveApproval(awaiting.id, true), true);
+  assert.equal(store.resolveApproval(awaiting.id, false), false);
+  await executeRun(store, store.run(awaiting.id), agent, () => {});
+  const detail = store.dashboardRun(awaiting.id);
+  assert.equal(detail.status, 'completed');
+  assert.equal(detail.model, 'requested-model');
+  assert.equal(detail.role, 'QA');
+  assert.equal(detail.operations.at(-1)?.answer, 'answer: goal');
+  assert.equal(detail.events.filter(event => event.method === 'run/approval').length, 1);
+  const denied = store.createRun(directory, ['denied'], config, undefined, true);
+  assert.equal(store.resolveApproval(denied.id, false), true);
+  await assert.rejects(executeRun(store, store.run(denied.id), agent, () => {}), /not approved/);
+  assert.deepEqual(calls, ['start', 'goal']);
+});
+
+test('pause finishes the current work and resume dispatches only the pending work', async t => {
+  const { store, directory, agent, calls } = fixture(t);
+  const run = store.createRun(directory, ['first', 'follow-up'], config);
+  let paused = false;
+  const work = agent.work;
+  agent.work = async (threadId, prompt) => {
+    const result = await work(threadId, prompt);
+    paused = true;
+    return result;
+  };
+  await executeRun(store, run, agent, () => {}, () => paused);
+  assert.equal(store.run(run.id).status, 'paused');
+  assert.deepEqual(calls, ['start', 'first']);
+  agent.work = work;
+  await executeRun(store, store.run(run.id), agent, () => {});
+  assert.equal(store.run(run.id).status, 'completed');
+  assert.deepEqual(calls, ['start', 'first', 'follow-up']);
+});

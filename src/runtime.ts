@@ -36,25 +36,27 @@ type Client = EventEmitter & Pick<CodexClient, 'request'>;
 export class Runtime {
   private readonly loaded = new Set<string>();
   private readonly client: Client;
+  private readonly model?: string;
   private readonly cwd: string;
   private readonly signal: AbortSignal;
   private readonly log: (entry: object) => void;
 
-  constructor(client: Client, cwd: string, signal: AbortSignal, log: (entry: object) => void) {
+  constructor(client: Client, cwd: string, signal: AbortSignal, log: (entry: object) => void, model?: string) {
     this.client = client;
     this.cwd = cwd;
     this.signal = signal;
     this.log = log;
+    this.model = model;
   }
 
   async start(accepted?: (threadId: string) => void) {
     this.signal.throwIfAborted();
-    const { thread } = await this.client.request<{ thread: { id: string } }>('thread/start', {
-      cwd: this.cwd, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: !accepted,
+    const { thread, model } = await this.client.request<{ thread: { id: string }; model?: string }>('thread/start', {
+      cwd: this.cwd, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: !accepted, ...(this.model ? { model: this.model } : {}),
     });
     this.loaded.add(thread.id);
     accepted?.(thread.id);
-    this.log({ method: 'thread/start', threadId: thread.id });
+    this.log({ method: 'thread/start', threadId: thread.id, model });
     return thread.id;
   }
 

@@ -2,6 +2,8 @@ import { ContextManager } from './context.ts';
 import type { Runtime, Usage, WorkTurn } from './runtime.ts';
 import type { Operation, Run, Store } from './store.ts';
 
+class PauseRequested extends Error {}
+
 type Agent = Pick<Runtime, 'start' | 'attach' | 'work' | 'compact' | 'recoverTurn'>;
 
 export class Journal {
@@ -9,11 +11,13 @@ export class Journal {
   private readonly store: Store;
   private readonly runId: string;
   private readonly agent: Agent;
+  private readonly shouldPause: () => boolean;
 
-  constructor(store: Store, runId: string, agent: Agent) {
+  constructor(store: Store, runId: string, agent: Agent, shouldPause = () => false) {
     this.store = store;
     this.runId = runId;
     this.agent = agent;
+    this.shouldPause = shouldPause;
   }
 
   private async execute<T>(kind: Operation['kind'], args: string[],
@@ -26,7 +30,9 @@ export class Journal {
       throw new Error(`Saved operation ${position} differs from this workflow version`);
     }
     if (previous && previous.result !== null) return JSON.parse(previous.result) as T;
+    if (this.shouldPause()) throw new PauseRequested();
     if (!previous) await prepare?.();
+    if (this.shouldPause()) throw new PauseRequested();
     const id = previous?.id ?? this.store.begin(this.runId, position, kind, input);
     const accept = (remoteId: string) => this.store.accept(this.runId, id, remoteId);
     const result = previous ? await recover(previous) : await dispatch(id, accept);
@@ -69,10 +75,15 @@ export class Journal {
   }
 }
 
-export async function executeRun(store: Store, run: Run, agent: Agent, log: (entry: object) => void) {
+export async function executeRun(store: Store, run: Run, agent: Agent, log: (entry: object) => void,
+  shouldPause = () => false) {
   if (run.status === 'completed') return;
+  if (run.status === 'awaiting_approval' || run.status === 'rejected') {
+    throw new Error('The task is not approved for execution');
+  }
   try {
-    const journal = new Journal(store, run.id, agent);
+    store.setStatus(run.id, 'running');
+    const journal = new Journal(store, run.id, agent, shouldPause);
     const threadId = await journal.start();
     const manager = new ContextManager(journal, threadId, run.prompts[0], run.settings, async handoff => {
       if (store.saveHandoff(run.id, handoff)) {
@@ -84,8 +95,12 @@ export async function executeRun(store: Store, run: Run, agent: Agent, log: (ent
       const turn = await journal.work(current, prompt);
       await manager.checkpoint(current, prompt, turn, run.prompts.slice(index + 1));
     }
-    store.setStatus(run.id, 'completed');
+    store.setStatus(run.id, shouldPause() ? 'paused' : 'completed');
   } catch (error) {
+    if (error instanceof PauseRequested) {
+      store.setStatus(run.id, 'paused');
+      return;
+    }
     store.setStatus(run.id, 'needs_review', error instanceof Error ? error.message : String(error));
     throw error;
   }

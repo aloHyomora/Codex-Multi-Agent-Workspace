@@ -5,12 +5,15 @@ import { DatabaseSync } from 'node:sqlite';
 import type { ContextSettings, Handoff } from './context.ts';
 import type { Usage } from './runtime.ts';
 
-export type Run = {
+export type RunStatus = 'ready' | 'running' | 'paused' | 'completed' | 'needs_review' | 'awaiting_approval' | 'rejected';
+export type AgentSettings = { agentName: string; role: string; model?: string };
+
+export type Run = AgentSettings & {
   id: string;
   cwd: string;
   prompts: string[];
   settings: ContextSettings;
-  status: 'ready' | 'completed' | 'needs_review';
+  status: RunStatus;
 };
 export type Operation = {
   id: string;
@@ -47,9 +50,9 @@ export class Store {
       this.db.exec('PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL');
       this.write(() => {
         const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
-        if (version === 1) return;
-        if (version !== 0) throw new Error(`Unsupported workspace schema version ${version}`);
-        this.db.exec(`
+        if (version === 2) return;
+        if (version !== 0 && version !== 1) throw new Error(`Unsupported workspace schema version ${version}`);
+        if (version === 0) this.db.exec(`
           CREATE TABLE projects (cwd TEXT PRIMARY KEY);
           CREATE TABLE decisions (id INTEGER PRIMARY KEY, cwd TEXT NOT NULL REFERENCES projects(cwd),
             body TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -63,7 +66,12 @@ export class Store {
             stage INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run_id, previous_thread_id));
           CREATE TABLE events (sequence INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id),
             method TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-          PRAGMA user_version=1;
+        `);
+        this.db.exec(`
+          ALTER TABLE runs ADD COLUMN agent_name TEXT NOT NULL DEFAULT 'Codex';
+          ALTER TABLE runs ADD COLUMN role TEXT NOT NULL DEFAULT 'Developer';
+          ALTER TABLE runs ADD COLUMN model TEXT;
+          PRAGMA user_version=2;
         `);
       });
     } catch (error) {
@@ -91,15 +99,63 @@ export class Store {
       .run(runId, method, JSON.stringify(data));
   }
 
-  createRun(cwd: string, prompts: string[], settings: ContextSettings): Run {
+  createRun(cwd: string, prompts: string[], settings: ContextSettings,
+    agent: AgentSettings = { agentName: 'Codex', role: 'Developer' }, approval = false): Run {
     const id = randomUUID();
+    const status = approval ? 'awaiting_approval' : 'ready';
     this.write(() => {
       this.db.prepare('INSERT OR IGNORE INTO projects VALUES (?)').run(cwd);
-      this.db.prepare('INSERT INTO runs(id,cwd,prompts,settings) VALUES (?,?,?,?)')
-        .run(id, cwd, JSON.stringify(prompts), JSON.stringify(settings));
-      this.event(id, 'run/created', {});
+      this.db.prepare(`INSERT INTO runs(id,cwd,prompts,settings,status,agent_name,role,model)
+        VALUES (?,?,?,?,?,?,?,?)`)
+        .run(id, cwd, JSON.stringify(prompts), JSON.stringify(settings), status, agent.agentName, agent.role, agent.model ?? null);
+      this.event(id, 'run/created', { status });
     });
-    return { id, cwd, prompts, settings, status: 'ready' };
+    return { id, cwd, prompts, settings, status, ...agent };
+  }
+
+  register(cwd: string) {
+    this.db.prepare('INSERT OR IGNORE INTO projects VALUES (?)').run(cwd);
+  }
+
+  resolveApproval(id: string, approve: boolean) {
+    return this.write(() => {
+      const status = approve ? 'ready' : 'rejected';
+      const result = this.db.prepare("UPDATE runs SET status=? WHERE id=? AND status='awaiting_approval'").run(status, id);
+      if (!result.changes) return false;
+      this.event(id, 'run/approval', { status });
+      return true;
+    });
+  }
+
+  dashboard() {
+    return {
+      projects: this.db.prepare('SELECT cwd FROM projects ORDER BY cwd').all().map(row => String(row.cwd)),
+      runs: this.db.prepare('SELECT id FROM runs ORDER BY rowid DESC').all().map(row => this.run(String(row.id))),
+    };
+  }
+
+  sequence() {
+    return Number(this.db.prepare('SELECT coalesce(max(sequence),0) AS seq FROM events').get()?.seq ?? 0);
+  }
+
+  recordEvent(id: string, method: string, data: object) {
+    this.event(id, method, data);
+  }
+
+  dashboardRun(id: string) {
+    const run = this.run(id);
+    return {
+      ...run,
+      operations: this.db.prepare(`SELECT position,kind,remote_id AS remoteId,result IS NOT NULL AS completed,
+        CASE WHEN kind='work' THEN json_extract(result,'$.answer') END AS answer
+        FROM operations WHERE run_id=? ORDER BY position`).all(id),
+      handoffs: this.db.prepare(`SELECT previous_thread_id AS previousThreadId,stage,
+        json_extract(data,'$.nextThreadId') AS nextThreadId FROM handoffs WHERE run_id=? ORDER BY rowid`).all(id),
+      events: this.db.prepare(`SELECT * FROM (SELECT sequence,method,data,created_at AS at FROM events
+        WHERE run_id=? ORDER BY sequence DESC LIMIT 120) ORDER BY sequence`).all(id)
+        .map(row => ({ sequence: Number(row.sequence), method: String(row.method), at: String(row.at),
+          data: JSON.parse(String(row.data)) })),
+    };
   }
 
   run(id: string): Run {
@@ -107,14 +163,15 @@ export class Store {
     if (!row) throw new Error(`Unknown run: ${id}`);
     return {
       id, cwd: String(row.cwd), prompts: JSON.parse(String(row.prompts)),
-      settings: JSON.parse(String(row.settings)), status: row.status as Run['status'],
+      settings: JSON.parse(String(row.settings)), status: row.status as RunStatus, agentName: String(row.agent_name), role: String(row.role),
+      model: row.model === null ? undefined : String(row.model),
     };
   }
 
   setStatus(id: string, status: Run['status'], reason?: string) {
     this.write(() => {
-      this.db.prepare('UPDATE runs SET status=? WHERE id=?').run(status, id);
-      this.event(id, 'run/status', { status, reason });
+      const update = this.db.prepare('UPDATE runs SET status=? WHERE id=? AND status<>?').run(status, id, status);
+      if (update.changes || reason) this.event(id, 'run/status', { status, reason });
     });
   }
 
