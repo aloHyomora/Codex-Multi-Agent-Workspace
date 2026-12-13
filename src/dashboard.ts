@@ -14,6 +14,7 @@ import { withRuntime } from './session.ts';
 import { lockRunner, Store, type Run } from './store.ts';
 import { executeWorkflow } from './workflow.ts';
 import { roles, type Profile, type Role, type Workflow } from './workflow-types.ts';
+import { taskRoleOptions } from './task-roles.ts';
 import { gitHead } from './worktrees.ts';
 
 type Payload = Record<string, unknown>;
@@ -164,7 +165,7 @@ async function start() {
     store.setStatus(run.id, 'running');
     const log = runtimeLog(run.id);
     void withRuntime(run.cwd, true, runtime => executeRun(store, run, runtime, log, () => job.pause),
-      log, run.model, job.abort.signal).catch(error => {
+      log, run.model, job.abort.signal, taskRoleOptions(run.role)).catch(error => {
       if (store.run(run.id).status !== 'needs_review') {
         store.setStatus(run.id, 'needs_review', String(error.message ?? error).slice(0, 300));
       }

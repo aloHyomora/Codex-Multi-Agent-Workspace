@@ -1,4 +1,5 @@
 import { realpath } from 'node:fs/promises';
+import { taskRoleOptions } from './task-roles.ts';
 import { withRuntime } from './session.ts';
 import { contextSettings } from './context.ts';
 import { executeRun } from './journal.ts';
@@ -47,7 +48,7 @@ async function run() {
         throw new Error('This run requires an approval decision in the dashboard.');
       }
       if (saved.status !== 'completed') {
-        await withRuntime(saved.cwd, true, runtime => executeRun(db, saved, runtime, log), log, saved.model);
+        await withRuntime(saved.cwd, true, runtime => executeRun(db, saved, runtime, log), log, saved.model, undefined, taskRoleOptions(saved.role));
       }
     }
   } finally {

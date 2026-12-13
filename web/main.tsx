@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
+import { taskRoles } from '../src/task-roles.ts';
 import type { Run } from '../src/store.ts';
 import type { Workflow } from '../src/workflow-types.ts';
 import { api } from './api.ts';
@@ -331,7 +332,7 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
             <label>{t('Goal')}<textarea name="goal" rows={3} maxLength={20000} required autoFocus /></label>
             <label>{t('Follow-up')} <small>{t('Optional')}</small><textarea name="followUp" rows={2} maxLength={15000} /></label>
             <div className="fields"><label>{t('Agent name')}<input name="agentName" defaultValue="Codex" maxLength={60} /></label>
-              <label>{t('Role')}<select name="role" defaultValue="Developer">{['Developer', 'Planner', 'PM', 'QA'].map(role => <option key={role} value={role}>{t(role)}</option>)}</select></label></div>
+              <label>{t('Role')}<select name="role" defaultValue="Developer">{taskRoles.map(role => <option key={role} value={role}>{t(role)}</option>)}</select></label></div>
             <label>{t('Model')}<input name="model" placeholder={t('Codex default')} maxLength={100} /></label>
             <div className="fields"><label>{t('Context threshold (%)')}<input name="threshold" type="number" min="0.01" max="100" step="any" defaultValue="40" required /></label>
               <label>{t('Compaction limit')}<input name="maxCompactions" type="number" min="0" step="1" defaultValue="5" required /></label></div>

@@ -142,6 +142,7 @@ const korean: Record<string, string> = {
   "Save agent": "에이전트 저장",
   "Remove": "삭제",
   "Compacted": "압축 완료",
+  "Designer": "디자이너",
   "Developer": "개발자",
   "Planner": "기획자",
   "PM": "프로젝트 매니저",
