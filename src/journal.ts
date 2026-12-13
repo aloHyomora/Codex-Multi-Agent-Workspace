@@ -59,6 +59,7 @@ export class Journal {
       return {
         id: turn.id, usage: op.usage === null ? null : JSON.parse(op.usage) as Usage | null,
         answer: turn.items.filter(item => item.type === 'agentMessage').map(item => item.text ?? '').join('\n'),
+        finalAnswer: turn.items.findLast(item => item.type === 'agentMessage' && item.phase === 'final_answer')?.text,
       };
     }, () => this.agent.attach(threadId));
   }

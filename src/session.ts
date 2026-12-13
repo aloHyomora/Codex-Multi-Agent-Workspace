@@ -1,10 +1,10 @@
 import { CodexClient, type RuntimeEvent } from './codex.ts';
-import { Runtime } from './runtime.ts';
+import { Runtime, type RuntimeOptions } from './runtime.ts';
 
 type Account = { account: { type: string } | null; requiresOpenaiAuth: boolean };
 
 export async function withRuntime<T>(cwd: string, needsModel: boolean, use: (runtime: Runtime) => Promise<T>,
-  log: (entry: object) => void, model?: string, signal?: AbortSignal) {
+  log: (entry: object) => void, model?: string, signal?: AbortSignal, options?: RuntimeOptions) {
   const client = new CodexClient(process.env.CODEX_BIN);
   const cancelled = new AbortController();
   const interrupt = () => cancelled.abort(new Error('Interrupted'));
@@ -25,7 +25,7 @@ export async function withRuntime<T>(cwd: string, needsModel: boolean, use: (run
     if (needsModel && account.account?.type !== 'chatgpt') {
       throw new Error('This live probe requires a ChatGPT login to avoid using API-key billing.');
     }
-    return await use(new Runtime(client, cwd, cancelled.signal, log, model));
+    return await use(new Runtime(client, cwd, cancelled.signal, log, model, options));
   } finally {
     process.off('SIGINT', interrupt);
     signal?.removeEventListener('abort', abort);

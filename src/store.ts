@@ -3,7 +3,8 @@ import { closeSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ContextSettings, Handoff } from './context.ts';
-import type { Usage } from './runtime.ts';
+import type { Usage, WorkTurn } from './runtime.ts';
+import { defaultPrompts, roles, type Profile, type Workflow } from './workflow-types.ts';
 
 export type RunStatus = 'ready' | 'running' | 'paused' | 'completed' | 'needs_review' | 'awaiting_approval' | 'rejected';
 export type AgentSettings = { agentName: string; role: string; model?: string };
@@ -14,6 +15,8 @@ export type Run = AgentSettings & {
   prompts: string[];
   settings: ContextSettings;
   status: RunStatus;
+  executionCwd?: string;
+  workflowId?: string;
 };
 export type Operation = {
   id: string;
@@ -50,8 +53,8 @@ export class Store {
       this.db.exec('PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL');
       this.write(() => {
         const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
-        if (version === 2) return;
-        if (version !== 0 && version !== 1) throw new Error(`Unsupported workspace schema version ${version}`);
+        if (version === 3) return;
+        if (version !== 0 && version !== 1 && version !== 2) throw new Error(`Unsupported workspace schema version ${version}`);
         if (version === 0) this.db.exec(`
           CREATE TABLE projects (cwd TEXT PRIMARY KEY);
           CREATE TABLE decisions (id INTEGER PRIMARY KEY, cwd TEXT NOT NULL REFERENCES projects(cwd),
@@ -67,12 +70,22 @@ export class Store {
           CREATE TABLE events (sequence INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id),
             method TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         `);
-        this.db.exec(`
+        if (version !== 2) this.db.exec(`
           ALTER TABLE runs ADD COLUMN agent_name TEXT NOT NULL DEFAULT 'Codex';
           ALTER TABLE runs ADD COLUMN role TEXT NOT NULL DEFAULT 'Developer';
           ALTER TABLE runs ADD COLUMN model TEXT;
-          PRAGMA user_version=2;
         `);
+        this.db.exec(`
+          ALTER TABLE runs ADD COLUMN execution_cwd TEXT;
+          ALTER TABLE runs ADD COLUMN workflow_id TEXT;
+          CREATE TABLE workflow_agents (cwd TEXT NOT NULL REFERENCES projects(cwd),
+            id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(cwd,id));
+          CREATE TABLE workflows (id TEXT PRIMARY KEY, cwd TEXT NOT NULL REFERENCES projects(cwd), data TEXT NOT NULL);
+          CREATE TABLE workflow_events (sequence INTEGER PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id),
+            status TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+          PRAGMA user_version=3;
+        `);
+        for (const row of this.db.prepare('SELECT cwd FROM projects').all()) this.seedProfiles(String(row.cwd));
       });
     } catch (error) {
       this.db.close();
@@ -100,21 +113,82 @@ export class Store {
   }
 
   createRun(cwd: string, prompts: string[], settings: ContextSettings,
-    agent: AgentSettings = { agentName: 'Codex', role: 'Developer' }, approval = false): Run {
-    const id = randomUUID();
+    agent: AgentSettings = { agentName: 'Codex', role: 'Developer' }, approval = false,
+    workflow?: { id: string; runId: string; executionCwd: string }): Run {
+    const id = workflow?.runId ?? randomUUID();
     const status = approval ? 'awaiting_approval' : 'ready';
     this.write(() => {
-      this.db.prepare('INSERT OR IGNORE INTO projects VALUES (?)').run(cwd);
-      this.db.prepare(`INSERT INTO runs(id,cwd,prompts,settings,status,agent_name,role,model)
-        VALUES (?,?,?,?,?,?,?,?)`)
-        .run(id, cwd, JSON.stringify(prompts), JSON.stringify(settings), status, agent.agentName, agent.role, agent.model ?? null);
+      const created = this.db.prepare('INSERT OR IGNORE INTO projects VALUES (?)').run(cwd);
+      if (created.changes) this.seedProfiles(cwd);
+      this.db.prepare(`INSERT INTO runs(id,cwd,prompts,settings,status,agent_name,role,model,workflow_id,execution_cwd)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`)
+        .run(id, cwd, JSON.stringify(prompts), JSON.stringify(settings), status, agent.agentName, agent.role, agent.model ?? null,
+          workflow?.id ?? null, workflow?.executionCwd ?? null);
       this.event(id, 'run/created', { status });
     });
-    return { id, cwd, prompts, settings, status, ...agent };
+    return { id, cwd, prompts, settings, status, workflowId: workflow?.id, executionCwd: workflow?.executionCwd, ...agent };
   }
 
   register(cwd: string) {
-    this.db.prepare('INSERT OR IGNORE INTO projects VALUES (?)').run(cwd);
+    this.write(() => {
+      const created = this.db.prepare('INSERT OR IGNORE INTO projects VALUES (?)').run(cwd);
+      if (created.changes) this.seedProfiles(cwd);
+    });
+  }
+
+  private seedProfiles(cwd: string) {
+    for (const role of roles) {
+      const profile: Profile = { id: randomUUID(), name: role, role, prompt: defaultPrompts[role] };
+      this.db.prepare('INSERT INTO workflow_agents VALUES (?,?,?)').run(cwd, profile.id, JSON.stringify(profile));
+    }
+  }
+
+  profiles(cwd: string): Profile[] {
+    if (!this.db.prepare('SELECT 1 FROM projects WHERE cwd=?').get(cwd)) return [];
+    return this.db.prepare('SELECT data FROM workflow_agents WHERE cwd=? ORDER BY rowid').all(cwd)
+      .map(row => JSON.parse(String(row.data)));
+  }
+
+  saveProfile(cwd: string, profile: Profile) {
+    this.db.prepare(`INSERT INTO workflow_agents VALUES (?,?,?)
+      ON CONFLICT(cwd,id) DO UPDATE SET data=excluded.data`).run(cwd, profile.id, JSON.stringify(profile));
+  }
+
+  deleteProfile(cwd: string, id: string) {
+    return !!this.db.prepare('DELETE FROM workflow_agents WHERE cwd=? AND id=?').run(cwd, id).changes;
+  }
+
+  workflow(id: string): Workflow | undefined {
+    const row = this.db.prepare('SELECT data FROM workflows WHERE id=?').get(id);
+    return row && JSON.parse(String(row.data));
+  }
+
+  workflows(): Workflow[] {
+    return this.db.prepare('SELECT data FROM workflows ORDER BY rowid DESC').all()
+      .map(row => JSON.parse(String(row.data)));
+  }
+
+  saveWorkflow(workflow: Workflow) {
+    this.write(() => {
+      this.db.prepare(`INSERT INTO workflows VALUES (?,?,?)
+        ON CONFLICT(id) DO UPDATE SET data=excluded.data`).run(workflow.id, workflow.cwd, JSON.stringify(workflow));
+      this.db.prepare('INSERT INTO workflow_events(workflow_id,status) VALUES (?,?)').run(workflow.id, workflow.status);
+    });
+  }
+
+  workflowRun(id: string): Run | undefined {
+    return this.db.prepare('SELECT 1 FROM runs WHERE id=?').get(id) ? this.run(id) : undefined;
+  }
+
+  passedCommand(id: string) {
+    return !!this.db.prepare(`SELECT 1 FROM events WHERE run_id=? AND method='command/result'
+      AND json_extract(data,'$.status')='completed' AND json_extract(data,'$.exitCode')=0 LIMIT 1`).get(id);
+  }
+
+  firstResult(id: string): WorkTurn | undefined {
+    const row = this.db.prepare(`SELECT result FROM operations WHERE run_id=? AND kind='work'
+      AND result IS NOT NULL ORDER BY position LIMIT 1`).get(id);
+    return row && JSON.parse(String(row.result));
   }
 
   resolveApproval(id: string, approve: boolean) {
@@ -130,12 +204,12 @@ export class Store {
   dashboard() {
     return {
       projects: this.db.prepare('SELECT cwd FROM projects ORDER BY cwd').all().map(row => String(row.cwd)),
-      runs: this.db.prepare('SELECT id FROM runs ORDER BY rowid DESC').all().map(row => this.run(String(row.id))),
+      runs: this.db.prepare('SELECT id FROM runs WHERE workflow_id IS NULL ORDER BY rowid DESC').all().map(row => this.run(String(row.id))),
     };
   }
 
   sequence() {
-    return Number(this.db.prepare('SELECT coalesce(max(sequence),0) AS seq FROM events').get()?.seq ?? 0);
+    return Number(this.db.prepare('SELECT (SELECT coalesce(max(sequence),0) FROM events) + (SELECT coalesce(max(sequence),0) FROM workflow_events) AS seq').get()?.seq ?? 0);
   }
 
   recordEvent(id: string, method: string, data: object) {
@@ -165,6 +239,8 @@ export class Store {
       id, cwd: String(row.cwd), prompts: JSON.parse(String(row.prompts)),
       settings: JSON.parse(String(row.settings)), status: row.status as RunStatus, agentName: String(row.agent_name), role: String(row.role),
       model: row.model === null ? undefined : String(row.model),
+      executionCwd: row.execution_cwd === null ? undefined : String(row.execution_cwd),
+      workflowId: row.workflow_id === null ? undefined : String(row.workflow_id),
     };
   }
 
@@ -177,7 +253,8 @@ export class Store {
 
   addDecision(cwd: string, body: string) {
     return this.write(() => {
-      this.db.prepare('INSERT OR IGNORE INTO projects VALUES (?)').run(cwd);
+      const created = this.db.prepare('INSERT OR IGNORE INTO projects VALUES (?)').run(cwd);
+      if (created.changes) this.seedProfiles(cwd);
       return Number(this.db.prepare('INSERT INTO decisions(cwd,body) VALUES (?,?)').run(cwd, body).lastInsertRowid);
     });
   }

@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Run } from '../src/store.ts';
+import type { Workflow } from '../src/workflow-types.ts';
+import { api } from './api.ts';
+import { WorkflowPane } from './workflows.tsx';
 import './style.css';
 
 type Event = { sequence: number; method: string; at: string; data: Record<string, unknown> };
@@ -9,9 +12,9 @@ type Detail = Run & {
   handoffs: { previousThreadId: string; nextThreadId: string | null; stage: number }[];
   events: Event[];
 };
-type State = { projects: string[]; runs: Run[]; activeId?: string; pausing?: boolean; sequence: number };
+type State = { projects: string[]; runs: Run[]; workflows: Workflow[]; activeId?: string; activeWorkflow?: string; pausing?: boolean; sequence: number };
 type Stream = { type: 'delta'; runId: string; turnId: string; text: string };
-const initial: State = { projects: [], runs: [], sequence: 0 };
+const initial: State = { projects: [], runs: [], workflows: [], sequence: 0 };
 
 const statuses: Record<Run['status'], string> = {
   ready: 'Ready', running: 'Running', completed: 'Completed', paused: 'Paused',
@@ -28,15 +31,6 @@ const title = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path;
 const shortId = (id: string) => id.slice(-8);
 const number = (value: number) => new Intl.NumberFormat('en').format(value);
 
-async function api<T>(path: string, body?: object): Promise<T> {
-  const response = await fetch(path, body ? {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  } : {});
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Request failed.');
-  return data as T;
-}
-
 function Badge({ status }: { status: Run['status'] }) {
   return <span className={'badge ' + status}><i />{statuses[status]}</span>;
 }
@@ -52,7 +46,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [stream, setStream] = useState<Stream>();
   const [tab, setTab] = useState<'activity' | 'sessions'>('activity');
-  const [view, setView] = useState<'board' | 'activity'>('board');
+  const [view, setView] = useState<'board' | 'activity' | 'workflows'>('board');
   const revision = useRef(0);
 
   async function refresh() {
@@ -164,6 +158,7 @@ function App() {
           setView('activity');
           if (!selectedRun && runs[0]) setSelected(runs[0].id);
         }}><span aria-hidden="true">≋</span> Run activity</button>
+        <button className={'nav ' + (view === 'workflows' ? 'current' : '')} onClick={() => setView('workflows')}><span aria-hidden="true">⇄</span> Workflows</button>
       </div>
       <div className="rail-section">
         <div className="rail-projects"><span className="rail-label">PROJECTS</span><button aria-label="Register project" className="rail-add" onClick={() => { setError(''); setModal('project'); }}>+</button></div>
@@ -180,13 +175,16 @@ function App() {
       <div className="content">
         <div className="heading">
           <div><div className="kicker">{activeProject ? 'PROJECT OVERVIEW' : 'WORKSPACE OVERVIEW'}</div>
-            <h1>{view === 'board' ? 'Task board' : 'Run activity'}</h1>
+            <h1>{view === 'board' ? 'Task board' : view === 'activity' ? 'Run activity' : 'Workflows'}</h1>
           </div>
-          <button className="primary" onClick={() => { setError(''); setModal(activeProject ? 'task' : 'project'); }}>
+          {(view !== 'workflows' || !activeProject) && <button className="primary" onClick={() => { setError(''); setModal(activeProject ? 'task' : 'project'); }}>
             <b aria-hidden="true">+</b> {activeProject ? 'New task' : 'Register project'}
-          </button>
+          </button>}
         </div>
         {error && !modal && <div className="error" role="alert">{error}<button onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
+        {view === 'workflows' ? <WorkflowPane key={activeProject} cwd={activeProject}
+          workflows={state.workflows.filter(workflow => workflow.cwd === activeProject)} active={state.activeWorkflow}
+          blocked={!!state.activeId} pausing={!!state.pausing} sequence={state.sequence} refresh={refresh} stream={stream} /> : <>
         {view === 'board' && <>
           <section aria-label="Project metrics" className="metrics">
             {labels.map(([label, value, tone]) => <article key={tone} className={'metric ' + tone}>
@@ -271,6 +269,7 @@ function App() {
             </div>}
           </>}
         </section>
+        </>}
       </div>
     </main>
     {modal && <div className="backdrop" onKeyDown={event => { if (event.key === 'Escape' && !busy) closeDialog(); }}>

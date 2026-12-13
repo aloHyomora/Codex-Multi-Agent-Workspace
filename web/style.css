@@ -143,3 +143,29 @@ textarea { resize: vertical; }
   .column { min-height: 0; }
   .empty-column { padding: 10px; }
 }
+.workflow-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(235px, 1fr); gap: 14px; align-items: start; }
+.workflow-layout > .error { grid-column: 1 / -1; margin-bottom: 0; }
+.workflow-section { padding: 15px; }
+.workflow-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 13px; }
+.workflow-header h2 { font-size: 17px; }
+.workflow-section p, .workflow-section small { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.workflow-section h3 { font-size: 14px; margin: 12px 0 7px; overflow-wrap: anywhere; }
+.workflow-form, .workflow-form label { display: grid; gap: 6px; font-size: 12px; font-weight: 650; }
+.workflow-form { padding: 10px; margin-bottom: 12px; background: #f6f8fd; border: 1px solid var(--line); border-radius: 8px; }
+.workflow-form > button { justify-self: start; }
+.workflow-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
+.workflow-detail { border-top: 1px solid var(--line); margin-top: 12px; }
+.workflow-stages { display: flex; flex-wrap: wrap; gap: 6px; }
+.workflow-stages small { display: block; text-align: left; }
+.workflow-stages .stage-current { border-color: var(--accent); }
+.scope-list, .agent-list { display: grid; gap: 7px; margin-bottom: 10px; }
+.scope-list > div, .agent-list > div, .stage-detail, .workflow-review {
+  border: 1px solid var(--line); background: #f7f9fd; border-radius: 8px; padding: 9px; font-size: 12px; overflow-wrap: anywhere;
+}
+.scope-list small, .agent-list small, .workflow-section code { display: block; margin-top: 3px; }
+.workflow-section code { font-size: 11px; overflow-wrap: anywhere; }
+.agent-list > div { display: flex; justify-content: space-between; align-items: center; gap: 5px; }
+.agent-list button { min-height: 28px; padding: 4px 9px; }
+.stage-detail, .workflow-review { margin-top: 9px; }
+.stage-detail h3, .workflow-review h3 { margin-top: 0; }
+@media (max-width: 810px) { .workflow-layout { grid-template-columns: minmax(0, 1fr); } }

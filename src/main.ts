@@ -42,6 +42,7 @@ async function run() {
           contextSettings(process.env.CONTEXT_THRESHOLD, process.env.CONTEXT_MAX_COMPACTIONS))
         : db.run(target);
       log({ method: 'run/selected', runId: saved.id, status: saved.status });
+      if (saved.workflowId) throw new Error('Resume this stage through its workflow.');
       if (saved.status === 'awaiting_approval' || saved.status === 'rejected') {
         throw new Error('This run requires an approval decision in the dashboard.');
       }

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdir, readFile, realpath } from 'node:fs/promises';
@@ -10,6 +11,9 @@ import { executeRun } from './journal.ts';
 import { readUsage } from './runtime.ts';
 import { withRuntime } from './session.ts';
 import { lockRunner, Store, type Run } from './store.ts';
+import { executeWorkflow } from './workflow.ts';
+import { roles, type Profile, type Role, type Workflow } from './workflow-types.ts';
+import { gitHead } from './worktrees.ts';
 
 type Payload = Record<string, unknown>;
 const command = promisify(execFile);
@@ -92,7 +96,7 @@ async function start() {
   const store = new Store(await realpath(directory));
   if (process.env.WORKSPACE_PROJECT) store.register(await gitRoot(process.env.WORKSPACE_PROJECT));
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 });
-  let active: { id: string; pause: boolean; abort: AbortController } | undefined;
+  let active: { id: string; kind: 'run' | 'workflow'; pause: boolean; abort: AbortController } | undefined;
 
   function broadcast(value: object) {
     const message = JSON.stringify(value);
@@ -102,35 +106,68 @@ async function start() {
     }
   }
 
-  function launch(run: Run) {
-    if (active) throw new RequestError(409, 'A task is already executing.');
+  function claim(id: string, kind: 'run' | 'workflow') {
+    if (active) throw new RequestError(409, 'A task or workflow is already executing.');
     let unlock: () => void;
     try { unlock = lockRunner(directory); }
-    catch { throw new RequestError(409, 'The workspace is already running a task.'); }
-    const job = { id: run.id, pause: false, abort: new AbortController() };
+    catch { throw new RequestError(409, 'The workspace is already executing.'); }
+    const job = { id, kind, pause: false, abort: new AbortController() };
     active = job;
-    store.setStatus(run.id, 'running');
-    const log = (value: object) => {
+    return { job, release: () => { active = undefined; unlock(); } };
+  }
+
+  function runtimeLog(runId: string) {
+    return (value: object) => {
       const event = value as Payload;
       if (event.method === 'item/agentMessage/delta') {
         const params = event.params as Payload;
         if (typeof params.delta === 'string') {
-          broadcast({ type: 'delta', runId: run.id, turnId: params.turnId, text: params.delta.slice(0, 4000) });
+          broadcast({ type: 'delta', runId, turnId: params.turnId, text: params.delta.slice(0, 4000) });
         }
         return;
       }
       const entry = displayEvent(event);
-      if (entry) store.recordEvent(run.id, entry.method, entry.data);
+      if (entry) store.recordEvent(runId, entry.method, entry.data);
     };
+  }
+
+  function launch(run: Run) {
+    const { job, release } = claim(run.id, 'run');
+    store.setStatus(run.id, 'running');
+    const log = runtimeLog(run.id);
     void withRuntime(run.cwd, true, runtime => executeRun(store, run, runtime, log, () => job.pause),
       log, run.model, job.abort.signal).catch(error => {
       if (store.run(run.id).status !== 'needs_review') {
         store.setStatus(run.id, 'needs_review', String(error.message ?? error).slice(0, 300));
       }
-    }).finally(() => {
-      active = undefined;
-      unlock();
-    });
+    }).finally(release);
+  }
+
+  function launchWorkflow(workflow: Workflow) {
+    const { job, release } = claim(workflow.id, 'workflow');
+    void executeWorkflow(store, workflow, directory, async (run, options) => {
+      const log = runtimeLog(run.id);
+      await withRuntime(run.executionCwd ?? run.cwd, true,
+        runtime => executeRun(store, run, runtime, log, () => job.pause),
+        log, run.model, job.abort.signal, options);
+    }, () => job.pause).catch(error => {
+      workflow.status = 'needs_review';
+      workflow.error = String(error.message ?? error).slice(0, 1000);
+      store.saveWorkflow(workflow);
+    }).finally(release);
+  }
+
+  function project(cwd: string) {
+    if (!store.dashboard().projects.includes(cwd)) throw new RequestError(400, 'Register the project first.');
+    return cwd;
+  }
+
+  function workflowDetail(workflow: Workflow) {
+    return {
+      ...workflow,
+      runs: Object.fromEntries(Object.entries(workflow.stages).flatMap(([key, stage]) =>
+        store.workflowRun(stage.runId) ? [[key, store.dashboardRun(stage.runId)]] : [])),
+    };
   }
 
   function json(response: ServerResponse, status: number, data: unknown) {
@@ -149,7 +186,40 @@ async function start() {
       if (url.origin !== origin) throw new RequestError(403, 'Local dashboard origin required.');
       const path = url.pathname;
       if (request.method === 'GET' && path === '/api/state') {
-        return json(response, 200, { ...store.dashboard(), activeId: active?.id, pausing: active?.pause, sequence: store.sequence() });
+        return json(response, 200, { ...store.dashboard(), activeId: active?.kind === 'run' ? active.id : undefined, activeWorkflow: active?.kind === 'workflow' ? active.id : undefined,
+          pausing: active?.pause, sequence: store.sequence(), workflows: store.workflows() });
+      }
+      if (request.method === 'GET' && path === '/api/agents') {
+        return json(response, 200, store.profiles(project(url.searchParams.get('cwd') ?? '')));
+      }
+      const workflowMatch = /^\/api\/workflows\/([\da-f-]{36})(?:\/(start|pause|approve|reject))?$/.exec(path);
+      if (workflowMatch) {
+        const [, id, action] = workflowMatch;
+        let workflow = store.workflow(id);
+        if (!workflow) throw new RequestError(404, 'Workflow not found.');
+        if (request.method === 'GET' && !action) return json(response, 200, workflowDetail(workflow));
+        if (request.method === 'POST' && action) {
+          if (request.headers.origin !== origin) throw new RequestError(403, 'Local dashboard origin required.');
+          await objectBody(request);
+          workflow = store.workflow(id);
+          if (!workflow) throw new RequestError(404, 'Workflow not found.');
+          if (action === 'pause') {
+            if (active?.kind !== 'workflow' || active.id !== id) throw new RequestError(409, 'Workflow is idle.');
+            active.pause = true;
+            broadcast({ type: 'changed', sequence: store.sequence() });
+          } else if (action === 'approve' || action === 'reject') {
+            if (workflow.status !== 'awaiting_approval') throw new RequestError(409, 'The plan is not awaiting approval.');
+            workflow.approved = action === 'approve';
+            workflow.status = workflow.approved ? 'ready' : 'rejected';
+            store.saveWorkflow(workflow);
+          } else {
+            if (!['ready', 'paused', 'needs_review', 'running'].includes(workflow.status)) {
+              throw new RequestError(409, 'This workflow cannot start in its current state.');
+            }
+            launchWorkflow(workflow);
+          }
+          return json(response, 202, { id });
+        }
       }
       const match = /^\/api\/runs\/([\da-f-]{36})(?:\/(pause|resume|approve|reject))?$/.exec(path);
       if (match) {
@@ -160,6 +230,7 @@ async function start() {
         if (request.method === 'POST' && action) {
           if (request.headers.origin !== origin) throw new RequestError(403, 'Local dashboard origin required.');
           await objectBody(request);
+          if (run.workflowId) throw new RequestError(409, 'Control this stage through its workflow.');
           if (action === 'pause') {
             if (active?.id !== id) throw new RequestError(409, 'Task is not running in this dashboard.');
             active.pause = true;
@@ -183,6 +254,51 @@ async function start() {
           store.register(cwd);
           broadcast({ type: 'changed', sequence: store.sequence() });
           return json(response, 201, { cwd });
+        }
+        if (path === '/api/agents' || path === '/api/agents/remove') {
+          const cwd = project(field(body, 'cwd', 4096));
+          const id = field(body, 'id', 64, '') || randomUUID();
+          if (path.endsWith('/remove')) {
+            if (!store.deleteProfile(cwd, id)) throw new RequestError(404, 'Agent not found.');
+          } else {
+            const role = field(body, 'role', 30) as Role;
+            if (!roles.includes(role)) throw new RequestError(400, 'Invalid workflow role.');
+            if (body.id && !store.profiles(cwd).some(profile => profile.id === id)) {
+              throw new RequestError(404, 'Agent not found.');
+            }
+            const profile: Profile = { id, role, name: field(body, 'name', 60),
+              prompt: field(body, 'prompt', 8000), model: field(body, 'model', 100, '') || undefined };
+            store.saveProfile(cwd, profile);
+          }
+          broadcast({ type: 'changed', sequence: store.sequence() });
+          return json(response, 200, { id });
+        }
+        if (path === '/api/workflows') {
+          const cwd = project(field(body, 'cwd', 4096));
+          const goal = field(body, 'goal', 20000);
+          const maxRetries = Number(field(body, 'maxRetries', 4, '1'));
+          if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 3) {
+            throw new RequestError(400, 'Choose 0–3 QA retries.');
+          }
+          let settings;
+          try { settings = contextSettings(field(body, 'threshold', 10, '40'), field(body, 'maxCompactions', 10, '5')); }
+          catch (error) { throw new RequestError(400, (error as Error).message); }
+          const available = store.profiles(cwd);
+          const profiles = {} as Record<Role, Profile>;
+          for (const role of roles) {
+            const id = field(body, role, 64);
+            const profile = available.find(profile => profile.id === id && profile.role === role);
+            if (!profile) throw new RequestError(400, `Choose a valid ${role} agent.`);
+            profiles[role] = profile;
+          }
+          let base: string;
+          try { base = await gitHead(cwd); } catch { throw new RequestError(400, 'The repository must have a base commit.'); }
+          const workflow: Workflow = {
+            id: randomUUID(), cwd, goal, base, profiles, maxRetries, settings, status: 'ready',
+            stages: {}, approved: false, attempt: 0,
+          };
+          store.saveWorkflow(workflow);
+          return json(response, 201, { id: workflow.id });
         }
         if (path === '/api/runs') {
           const cwd = field(body, 'cwd', 4096);
