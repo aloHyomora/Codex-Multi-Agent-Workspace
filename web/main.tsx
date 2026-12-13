@@ -14,6 +14,7 @@ type Detail = Run & {
   events: Event[];
 };
 type State = { projects: string[]; runs: Run[]; workflows: Workflow[]; activeId?: string; activeWorkflow?: string; pausing?: boolean; sequence: number };
+type Repository = { name: string; cwd: string };
 type Stream = { type: 'delta'; runId: string; turnId: string; text: string };
 const initial: State = { projects: [], runs: [], workflows: [], sequence: 0 };
 
@@ -54,6 +55,9 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
   const [selected, setSelected] = useState('');
   const [detail, setDetail] = useState<Detail>();
   const [modal, setModal] = useState<'project' | 'task'>();
+  const [repositories, setRepositories] = useState<Repository[]>();
+  const [discoveryFailed, setDiscoveryFailed] = useState(false);
+  const [repositoryPath, setRepositoryPath] = useState('');
   const [busy, setBusy] = useState(false);
   const [stream, setStream] = useState<Stream>();
   const [tab, setTab] = useState<'activity' | 'sessions'>('activity');
@@ -97,6 +101,18 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
       .catch(error => { if (!cancelled) setError(error.message); });
     return () => { cancelled = true; };
   }, [selected, state.sequence]);
+
+  useEffect(() => {
+    if (modal !== 'project') return;
+    let cancelled = false;
+    setRepositoryPath('');
+    setRepositories(undefined);
+    setDiscoveryFailed(false);
+    api<Repository[]>('/api/projects/discover')
+      .then(result => { if (!cancelled) setRepositories(result); })
+      .catch(() => { if (!cancelled) setDiscoveryFailed(true); });
+    return () => { cancelled = true; };
+  }, [modal]);
 
   const activeProject = state.projects.includes(project) ? project : state.projects[0] ?? '';
   const runs = state.runs.filter(run => run.cwd === activeProject);
@@ -294,7 +310,24 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
         <header><h2 id="dialog-title">{modal === 'project' ? t('Register project') : t('New task')}</h2>
           <button className="close" aria-label={t('Close dialog')} disabled={busy} onClick={closeDialog}>×</button></header>
         <form onSubmit={submit}>
-          {modal === 'project' ? <label>{t('Local Git repository path')}<input name="cwd" placeholder="/path/to/repository" required autoFocus /></label> : <>
+          {modal === 'project' ? <>
+            {!!repositories?.length && <label>{t('Git repositories in ~/dev/github')}
+              <select value={repositories.some(repo => repo.cwd === repositoryPath) ? repositoryPath : ''}
+                onChange={event => setRepositoryPath(event.target.value)}>
+                <option value="">{t('Choose a repository')}</option>
+                {repositories.map(repo => {
+                  const registered = state.projects.includes(repo.cwd);
+                  return <option key={repo.cwd} value={repo.cwd} disabled={registered}>
+                    {repo.name}{registered ? ' · ' + t('Already registered') : ''}
+                  </option>;
+                })}
+              </select>
+            </label>}
+            <p role="status" hidden={!!repositories?.length}>{discoveryFailed ? t('Could not load local repositories.')
+              : repositories ? t('No Git repositories found in ~/dev/github.') : t('Looking for local repositories…')}</p>
+            <label>{t('Local Git repository path')}<input name="cwd" placeholder="/path/to/repository" required
+              value={repositoryPath} onChange={event => setRepositoryPath(event.target.value)} /></label>
+          </> : <>
             <label>{t('Goal')}<textarea name="goal" rows={3} maxLength={20000} required autoFocus /></label>
             <label>{t('Follow-up')} <small>{t('Optional')}</small><textarea name="followUp" rows={2} maxLength={15000} /></label>
             <div className="fields"><label>{t('Agent name')}<input name="agentName" defaultValue="Codex" maxLength={60} /></label>

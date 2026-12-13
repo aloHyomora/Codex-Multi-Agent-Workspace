@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { mkdir, readFile, realpath } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -59,6 +60,26 @@ async function gitRoot(path: string) {
   } catch {
     throw new RequestError(400, 'Choose a local Git repository path.');
   }
+}
+
+async function localRepositories() {
+  const directory = join(homedir(), 'dev', 'github');
+  const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw new RequestError(500, 'Could not load local repositories.');
+  });
+  const repositories = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const cwd = join(directory, entry.name);
+    const marker = await stat(join(cwd, '.git')).catch(() => undefined);
+    if (!marker?.isDirectory() && !marker?.isFile()) continue;
+    const root = await gitRoot(cwd).catch(() => undefined);
+    if (root && root === await realpath(cwd).catch(() => undefined)) {
+      repositories.push({ name: entry.name, cwd: root });
+    }
+  }
+  return repositories.sort((left, right) => left.name.localeCompare(right.name));
 }
 
 function displayEvent(event: Payload) {
@@ -195,6 +216,9 @@ async function start() {
       if (request.method === 'GET' && path === '/api/state') {
         return json(response, 200, { ...store.dashboard(), activeId: active?.kind === 'run' ? active.id : undefined, activeWorkflow: active?.kind === 'workflow' ? active.id : undefined,
           pausing: active?.pause, sequence: store.sequence(), workflows: store.workflows() });
+      }
+      if (request.method === 'GET' && path === '/api/projects/discover') {
+        return json(response, 200, await localRepositories());
       }
       if (request.method === 'GET' && path === '/api/agents') {
         return json(response, 200, store.profiles(project(url.searchParams.get('cwd') ?? '')));
