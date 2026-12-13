@@ -129,7 +129,8 @@ export class Runtime {
   private async observe(threadId: string, request: () => Promise<string | void>,
     onEvent?: (event: RuntimeEvent) => void) {
     this.signal.throwIfAborted();
-    const deadline = AbortSignal.any([AbortSignal.timeout(120_000), this.signal]);
+    const timeLimit = AbortSignal.timeout(10 * 60_000);
+    const deadline = AbortSignal.any([timeLimit, this.signal]);
     const turns = new Map<string, Observation>();
     const collect = (event: RuntimeEvent) => {
       const p = event.params;
@@ -182,6 +183,11 @@ export class Runtime {
         }
         await once(this.client, 'event', { signal: deadline });
       }
+    } catch (error) {
+      if (timeLimit.aborted && !this.signal.aborted) {
+        throw new Error('App Server did not complete the turn within 10 minutes. The run requires recovery from saved history.', { cause: error });
+      }
+      throw error;
     } finally {
       this.client.off('event', collect);
     }

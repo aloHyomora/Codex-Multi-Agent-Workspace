@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { executeRun } from '../src/journal.ts';
 import { Store, type Run } from '../src/store.ts';
 import { roles, type Role, type Profile, type Task, type Workflow } from '../src/workflow-types.ts';
 import { executeWorkflow, parseTasks } from '../src/workflow.ts';
@@ -67,6 +68,7 @@ test('approval, parallel independent tasks, dependency ordering, repair and fina
   const parallel = Promise.withResolvers<void>();
   const started: string[] = [];
   let qa = 0;
+  workflow.developerFollowUps = ['Check the assigned result', 'Summarize any edge cases'];
   const runner: Parameters<typeof executeWorkflow>[3] = async (run, options) => {
     assert.match(options.developerInstructions ?? '', new RegExp(workflow.profiles[run.role as Role].prompt.slice(0, 12)));
     if (run.role === 'Planner') record(run, 'Acceptance: all files and tests pass');
@@ -79,6 +81,12 @@ test('approval, parallel independent tasks, dependency ordering, repair and fina
       assert.equal(options.write, true);
       assert.ok(run.executionCwd);
       const cwd = run.executionCwd;
+      if (run.prompts[0].includes('Task: Fix the QA findings')) {
+        assert.equal(run.prompts.length, 1);
+      } else {
+        assert.deepEqual(run.prompts.slice(1).map(prompt => prompt.split('\n').at(-1)), workflow.developerFollowUps);
+        assert.ok(run.prompts[1].includes('Edit only:'));
+      }
       if (run.prompts[0].includes('Task: Write a') || run.prompts[0].includes('Task: Write b')) {
         const file = run.prompts[0].includes('Task: Write a') ? 'a' : 'b';
         started.push(file);
@@ -169,4 +177,69 @@ test('a cherry-pick recovered before its checkpoint is recognized without replay
   assert.equal(await checkouts.integrate(integration.cwd, commit, workflow.base), integrated);
   await assert.rejects(checkouts.integrate(integration.cwd, null, workflow.base), /outside the recorded workflow/);
   assert.equal((await git(integration.cwd, 'rev-list', '--count', 'HEAD')).trim(), '2');
+});
+
+
+test('developer follow-ups resume after a pause and rotate before QA', async t => {
+  const { directory, store, workflow, record } = await fixture(t);
+  workflow.developerFollowUps = Array.from({ length: 6 }, (_, index) => 'Check ' + (index + 1));
+  const calls: string[] = [];
+  let pause = false;
+  let turns = 0;
+  let threads = 0;
+  const runner: Parameters<typeof executeWorkflow>[3] = async run => {
+    if (run.role === 'Planner') record(run, 'Acceptance');
+    if (run.role === 'PM') record(run, JSON.stringify({ tasks: [tasks[0]] }));
+    if (run.role === 'QA') {
+      assert.equal(threads, 2);
+      assert.equal(calls.filter(call => call === 'compact:thread-1').length, 5);
+      assert.equal(calls.filter(call => call.startsWith('work:thread-2')).length, 2);
+      store.recordEvent(run.id, 'command/result', { status: 'completed', exitCode: 0 });
+      record(run, JSON.stringify({ passed: true, summary: 'verified' }));
+    }
+    if (run.role !== 'Developer') return;
+    assert.ok(run.executionCwd);
+    const cwd = run.executionCwd;
+    await executeRun(store, run, {
+      async start(accept) {
+        const id = 'thread-' + ++threads;
+        accept?.(id);
+        return id;
+      },
+      async attach() {},
+      async compact(thread, accept) {
+        calls.push('compact:' + thread);
+        accept?.('compact-' + turns);
+        return 'compact-' + turns;
+      },
+      async work(thread, prompt, hooks) {
+        const id = 'turn-' + ++turns;
+        hooks?.accepted(id);
+        calls.push('work:' + thread + ':' + prompt);
+        if (turns === 1) {
+          await writeFile(join(cwd, 'a.txt'), 'a');
+          pause = true;
+        }
+        return { id, answer: 'File evidence', usage: { tokens: 40, window: 100, percent: 40 } };
+      },
+      async recoverTurn() { throw new Error('Committed operations must not be reissued'); },
+    }, () => {}, () => pause);
+  };
+
+  await executeWorkflow(store, workflow, directory, runner);
+  assert.equal(workflow.status, 'awaiting_approval');
+  workflow.approved = true;
+  workflow.status = 'ready';
+  store.saveWorkflow(workflow);
+  await executeWorkflow(store, workflow, directory, runner, () => pause);
+  assert.equal(workflow.status, 'paused');
+  assert.equal(turns, 1);
+  assert.equal(calls.filter(call => call.startsWith('compact')).length, 0);
+  pause = false;
+  const restored = store.workflow(workflow.id);
+  assert.ok(restored);
+  await executeWorkflow(store, restored, directory, runner, () => pause);
+  assert.equal(restored.status, 'completed', restored.error);
+  assert.match(calls.find(call => call.startsWith('work:thread-2')) ?? '', /File evidence/);
+  assert.match(calls.findLast(call => call.startsWith('work:thread-2')) ?? '', /Check 6/);
 });

@@ -90,6 +90,10 @@ export function WorkflowPane({ cwd, workflows, active, blocked, pausing, sequenc
           <label>Compaction limit<input name="maxCompactions" type="number" defaultValue="5" min="0" required /></label>
           <label>QA repair limit<input name="maxRetries" type="number" min="0" max="3" defaultValue="1" required /></label>
         </div>
+        <label>Developer follow-ups (optional, one per line)
+          <textarea name="developerFollowUps" rows={3} maxLength={12000} />
+          <small>Each development task receives these instructions in order before QA.</small>
+        </label>
         <button className="primary" disabled={busy}>Create workflow</button>
       </form>}
       {!workflows.length && <p>No workflows yet.</p>}
@@ -119,6 +123,10 @@ export function WorkflowPane({ cwd, workflows, active, blocked, pausing, sequenc
             <strong>{task.title}</strong><small>{task.dependsOn.length ? 'Depends on ' + task.dependsOn.join(', ') : 'No dependencies'}</small>
             {task.files.map(file => <code key={file}>{file}</code>)}
           </div>)}</div>
+        </>}
+        {!!current.developerFollowUps?.length && <>
+          <h3>Developer follow-ups</h3>
+          <ol>{current.developerFollowUps.map((instruction, index) => <li key={index}>{instruction}</li>)}</ol>
         </>}
         <h3>Stages</h3>
         <div className="workflow-stages">{Object.entries(current.stages).map(([key, entry]) => {

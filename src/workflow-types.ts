@@ -23,6 +23,7 @@ export type Workflow = {
   profiles: Record<Role, Profile>;
   settings: ContextSettings;
   maxRetries: number;
+  developerFollowUps?: string[];
   stages: Record<string, Stage>;
   tasks?: Task[];
   attempt: number;

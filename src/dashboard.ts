@@ -86,6 +86,13 @@ function displayEvent(event: Payload) {
   return null;
 }
 
+function developerInstructions(body: Payload) {
+  const lines = field(body, 'developerFollowUps', 12000, '').split(/\r?\n/)
+    .map(line => line.trim()).filter(Boolean);
+  if (lines.length > 12) throw new RequestError(400, 'Use at most 12 developer follow-up lines.');
+  return lines;
+}
+
 async function start() {
   const directory = resolve(process.env.WORKSPACE_STATE ?? '.workspace-state');
   const port = Number(process.env.WORKSPACE_PORT ?? '4174');
@@ -200,7 +207,7 @@ async function start() {
         if (request.method === 'GET' && !action) return json(response, 200, workflowDetail(workflow));
         if (request.method === 'POST' && action) {
           if (request.headers.origin !== origin) throw new RequestError(403, 'Local dashboard origin required.');
-          await objectBody(request);
+          const body = await objectBody(request);
           workflow = store.workflow(id);
           if (!workflow) throw new RequestError(404, 'Workflow not found.');
           if (action === 'pause') {
@@ -209,6 +216,9 @@ async function start() {
             broadcast({ type: 'changed', sequence: store.sequence() });
           } else if (action === 'approve' || action === 'reject') {
             if (workflow.status !== 'awaiting_approval') throw new RequestError(409, 'The plan is not awaiting approval.');
+            if (action === 'approve' && body.developerFollowUps !== undefined) {
+              workflow.developerFollowUps = developerInstructions(body);
+            }
             workflow.approved = action === 'approve';
             workflow.status = workflow.approved ? 'ready' : 'rejected';
             store.saveWorkflow(workflow);
@@ -276,6 +286,7 @@ async function start() {
         if (path === '/api/workflows') {
           const cwd = project(field(body, 'cwd', 4096));
           const goal = field(body, 'goal', 20000);
+          const developerFollowUps = developerInstructions(body);
           const maxRetries = Number(field(body, 'maxRetries', 4, '1'));
           if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 3) {
             throw new RequestError(400, 'Choose 0–3 QA retries.');
@@ -294,7 +305,7 @@ async function start() {
           let base: string;
           try { base = await gitHead(cwd); } catch { throw new RequestError(400, 'The repository must have a base commit.'); }
           const workflow: Workflow = {
-            id: randomUUID(), cwd, goal, base, profiles, maxRetries, settings, status: 'ready',
+            id: randomUUID(), cwd, goal, base, profiles, maxRetries, developerFollowUps, settings, status: 'ready',
             stages: {}, approved: false, attempt: 0,
           };
           store.saveWorkflow(workflow);

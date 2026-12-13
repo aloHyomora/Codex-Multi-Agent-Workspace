@@ -74,10 +74,10 @@ export async function executeWorkflow(store: Store, workflow: Workflow, director
     return workflow.stages[key];
   }
 
-  async function runAgent(key: string, role: Role, cwd: string, prompt: string, options: RuntimeOptions = {}) {
+  async function runAgent(key: string, role: Role, cwd: string, prompt: string, options: RuntimeOptions = {}, followUps: string[] = []) {
     const entry = stage(key, role);
     const profile = workflow.profiles[role];
-    const run = store.workflowRun(entry.runId) ?? store.createRun(workflow.cwd, [prompt], workflow.settings,
+    const run = store.workflowRun(entry.runId) ?? store.createRun(workflow.cwd, [prompt, ...followUps], workflow.settings,
       { agentName: profile.name, role, model: profile.model }, false,
       { id: workflow.id, runId: entry.runId, executionCwd: cwd });
     if (run.status !== 'completed') {
@@ -116,7 +116,8 @@ export async function executeWorkflow(store: Store, workflow: Workflow, director
       `Goal: ${workflow.goal}\nPlan: ${plan}\nTask: ${task.title}`,
       `Only change these exact files: ${JSON.stringify(task.files)}`,
       'Use this isolated checkout. Do not stage, commit, or change worktrees. Summarize what changed and what you checked.',
-    ].join('\n'), { write: true });
+    ].join('\n'), { write: true }, key.startsWith('dev-') ? (workflow.developerFollowUps ?? []).map(instruction =>
+      `Continue this assigned task only. Edit only: ${JSON.stringify(task.files)}. Do not stage, commit, or change worktrees.\n${instruction}`) : []);
     return checkouts.commit(cwd, key, entry.base, task.files);
   }
 
