@@ -1,0 +1,92 @@
+import { ContextManager } from './context.ts';
+import type { Runtime, Usage, WorkTurn } from './runtime.ts';
+import type { Operation, Run, Store } from './store.ts';
+
+type Agent = Pick<Runtime, 'start' | 'attach' | 'work' | 'compact' | 'recoverTurn'>;
+
+export class Journal {
+  private position = 0;
+  private readonly store: Store;
+  private readonly runId: string;
+  private readonly agent: Agent;
+
+  constructor(store: Store, runId: string, agent: Agent) {
+    this.store = store;
+    this.runId = runId;
+    this.agent = agent;
+  }
+
+  private async execute<T>(kind: Operation['kind'], args: string[],
+    dispatch: (id: string, accept: (remoteId: string) => void) => Promise<T>,
+    recover: (op: Operation) => Promise<T>, prepare?: () => Promise<void>) {
+    const position = ++this.position;
+    const input = JSON.stringify(args);
+    const previous = this.store.operation(this.runId, position);
+    if (previous && (previous.kind !== kind || previous.input !== input)) {
+      throw new Error(`Saved operation ${position} differs from this workflow version`);
+    }
+    if (previous && previous.result !== null) return JSON.parse(previous.result) as T;
+    if (!previous) await prepare?.();
+    const id = previous?.id ?? this.store.begin(this.runId, position, kind, input);
+    const accept = (remoteId: string) => this.store.accept(this.runId, id, remoteId);
+    const result = previous ? await recover(previous) : await dispatch(id, accept);
+    this.store.complete(this.runId, id, result);
+    return result;
+  }
+
+  start() {
+    return this.execute('start', [], (_id, accept) => this.agent.start(accept), async op => {
+      if (!op.remoteId) throw new Error('Thread creation result is unknown. Review before starting another thread.');
+      return op.remoteId;
+    });
+  }
+
+  work(threadId: string, prompt: string): Promise<WorkTurn> {
+    return this.execute('work', [threadId, prompt], (id, accepted) => this.agent.work(threadId, prompt, {
+      requestId: id, accepted, usage: value => this.store.observeUsage(id, value),
+    }), async op => {
+      const turn = await this.agent.recoverTurn(threadId, { remoteId: op.remoteId, requestId: op.id });
+      if (turn?.status !== 'completed' || !Array.isArray(turn.items)) {
+        throw new Error(`Work turn requires review (status: ${turn?.status ?? 'unknown'})`);
+      }
+      this.store.accept(this.runId, op.id, turn.id);
+      return {
+        id: turn.id, usage: op.usage === null ? null : JSON.parse(op.usage) as Usage | null,
+        answer: turn.items.filter(item => item.type === 'agentMessage').map(item => item.text ?? '').join('\n'),
+      };
+    }, () => this.agent.attach(threadId));
+  }
+
+  compact(threadId: string) {
+    return this.execute('compact', [threadId], (_id, accept) => this.agent.compact(threadId, accept), async op => {
+      if (!op.remoteId) throw new Error('Compaction result is unknown. Review before requesting another compaction.');
+      const turn = await this.agent.recoverTurn(threadId, { remoteId: op.remoteId });
+      if (turn?.status !== 'completed' || !turn.items?.some(item => item.type === 'contextCompaction')) {
+        throw new Error(`Compaction turn requires review (status: ${turn?.status ?? 'unknown'})`);
+      }
+      return turn.id;
+    }, () => this.agent.attach(threadId));
+  }
+}
+
+export async function executeRun(store: Store, run: Run, agent: Agent, log: (entry: object) => void) {
+  if (run.status === 'completed') return;
+  try {
+    const journal = new Journal(store, run.id, agent);
+    const threadId = await journal.start();
+    const manager = new ContextManager(journal, threadId, run.prompts[0], run.settings, async handoff => {
+      if (store.saveHandoff(run.id, handoff)) {
+        log({ method: 'context/handoffSaved', runId: run.id, state: handoff.state });
+      }
+    }, log);
+    for (const [index, prompt] of run.prompts.entries()) {
+      const current = manager.currentThread();
+      const turn = await journal.work(current, prompt);
+      await manager.checkpoint(current, prompt, turn, run.prompts.slice(index + 1));
+    }
+    store.setStatus(run.id, 'completed');
+  } catch (error) {
+    store.setStatus(run.id, 'needs_review', error instanceof Error ? error.message : String(error));
+    throw error;
+  }
+}

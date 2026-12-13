@@ -4,7 +4,12 @@ import type { CodexClient, RuntimeEvent } from './codex.ts';
 export type Usage = { tokens: number; window: number; percent: number };
 export type WorkTurn = { id: string; answer: string; usage: Usage | null };
 type TurnItem = { id: string; type: string; text?: string };
-type Turn = { id: string; status: string; error?: { message: string } };
+type Turn = { id: string; status: string; clientTurnId?: string | null; items?: TurnItem[]; error?: { message: string } };
+type WorkHooks = {
+  requestId: string;
+  accepted: (id: string) => void;
+  usage: (value: Usage | null) => void;
+};
 type Observation = {
   started: boolean;
   completion?: Turn;
@@ -29,6 +34,7 @@ export function readUsage(event: RuntimeEvent): Usage | null {
 type Client = EventEmitter & Pick<CodexClient, 'request'>;
 
 export class Runtime {
+  private readonly loaded = new Set<string>();
   private readonly client: Client;
   private readonly cwd: string;
   private readonly signal: AbortSignal;
@@ -41,35 +47,74 @@ export class Runtime {
     this.log = log;
   }
 
-  async start() {
+  async start(accepted?: (threadId: string) => void) {
     this.signal.throwIfAborted();
     const { thread } = await this.client.request<{ thread: { id: string } }>('thread/start', {
-      cwd: this.cwd, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: true,
+      cwd: this.cwd, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: !accepted,
     });
+    this.loaded.add(thread.id);
+    accepted?.(thread.id);
     this.log({ method: 'thread/start', threadId: thread.id });
     return thread.id;
   }
 
-  async work(threadId: string, prompt: string): Promise<WorkTurn> {
+  async attach(threadId: string) {
+    this.signal.throwIfAborted();
+    if (this.loaded.has(threadId)) return;
+    await this.client.request('thread/resume', {
+      threadId, cwd: this.cwd, sandbox: 'read-only', approvalPolicy: 'never', excludeTurns: true,
+    });
+    this.loaded.add(threadId);
+    this.log({ method: 'thread/resume', threadId });
+  }
+
+  async work(threadId: string, prompt: string, hooks?: WorkHooks): Promise<WorkTurn> {
     const { turn, observation } = await this.observe(threadId, async () => {
       const { turn } = await this.client.request<{ turn: Turn }>('turn/start', {
-        threadId, input: [{ type: 'text', text: prompt, text_elements: [] }],
+        threadId, ...(hooks ? { clientUserMessageId: hooks.requestId } : {}), input: [{ type: 'text', text: prompt, text_elements: [] }],
       });
+      hooks?.accepted(turn.id);
       this.log({ method: 'turn/start', threadId, turnId: turn.id });
       return turn.id;
+    }, event => {
+      if (event.method === 'thread/tokenUsage/updated') hooks?.usage(readUsage(event));
     });
     return { id: turn.id, answer: [...observation.answers.values()].join('\n'), usage: observation.usage };
   }
 
-  async compact(threadId: string) {
+  async compact(threadId: string, accepted?: (turnId: string) => void) {
     const { turn } = await this.observe(threadId, async () => {
       await this.client.request('thread/compact/start', { threadId });
       this.log({ method: 'context/compactionAccepted', threadId });
+    }, event => {
+      const item = event.params?.item as TurnItem | undefined;
+      const turnId = event.params?.turnId;
+      if (event.method === 'item/started' && item?.type === 'contextCompaction' && typeof turnId === 'string') {
+        accepted?.(turnId);
+      }
     });
     return turn.id;
   }
 
-  private async observe(threadId: string, request: () => Promise<string | void>) {
+  async recoverTurn(threadId: string, locator: { remoteId: string | null; requestId?: string }) {
+    let cursor: string | null = null;
+    const cursors = new Set<string>();
+    do {
+      const page: { data: Turn[]; nextCursor: string | null } = await this.client.request('thread/turns/list', {
+        threadId, cursor, itemsView: 'full',
+      });
+      const turn = page.data.find(value => locator.remoteId
+        ? value.id === locator.remoteId : value.clientTurnId === locator.requestId);
+      if (turn) return turn;
+      cursor = page.nextCursor;
+      if (cursor && cursors.has(cursor)) throw new Error('App Server returned a repeated turn history cursor');
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+    return undefined;
+  }
+
+  private async observe(threadId: string, request: () => Promise<string | void>,
+    onEvent?: (event: RuntimeEvent) => void) {
     this.signal.throwIfAborted();
     const deadline = AbortSignal.any([AbortSignal.timeout(120_000), this.signal]);
     const turns = new Map<string, Observation>();
@@ -79,6 +124,7 @@ export class Runtime {
       const turn = p.turn as Turn | undefined;
       const id = typeof p.turnId === 'string' ? p.turnId : turn?.id;
       if (!id) return;
+      onEvent?.(event);
       const observation = turns.get(id) ?? {
         started: false, usage: null, compactionStarted: new Set<string>(),
         compactionCompleted: new Set<string>(), answers: new Map<string, string>(),

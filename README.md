@@ -17,12 +17,23 @@ node src/main.ts . '도구를 사용하지 말고 WORKSPACE_OK라고 답하세�
 mkdir -p .workspace-state
 CONTEXT_THRESHOLD=40 CONTEXT_MAX_COMPACTIONS=5 node src/main.ts \
   --context .workspace-state . '작업 목표' '후속 지시'
-node --test tests/*.test.ts
+npm test
 ```
 
-환경 변수를 생략하면 40%와 5회를 사용한다. 압축 횟수 0은 임계값에 도달하면 바로 전환한다. 상태 디렉터리 안에 실행별 하위 폴더를 만들고 전환 체크포인트를 저장한다. 파일에는 목표·대화 결과·대기 지시가 포함된다. 실행 도중에 임계값을 넘으면 해당 작업 턴이 끝난 후 처리한다.
+환경 변수를 생략하면 40%와 5회를 사용한다. 압축 횟수 0은 임계값에 도달하면 바로 전환한다. 임계값 도달은 작업 턴이 끝난 뒤 처리한다. 관리 모드의 App Server 세션은 프로세스 종료 후 이력 조회가 가능하도록 보존한다.
 
-새 스레드에서 인계를 자동 실행한다. 프로그램 재시작 시 파일을 읽어 실행을 재개하는 기능은 Phase 3 범위다. [Phase 2 실측](docs/PHASE-2.md)
+## 재시작 후 작업 복구
+
+```sh
+node src/main.ts --status .workspace-state
+node src/main.ts --status .workspace-state <run-id>
+node src/main.ts --resume .workspace-state <run-id>
+node src/main.ts --decision .workspace-state . '읽기 전용 검증을 유지한다.'
+```
+
+실행 ID는 시작 시 `run/selected` 이벤트와 상태 목록에서 확인할 수 있다. SQLite에 작업 요구사항·지시, 기술 결정, 턴·압축 기록, 인계 상태를 저장한다. 복구는 같은 실행 ID로 시작한다. 이전 런타임 호출 결과가 불확실하면 상태를 `needs_review`로 남기고 멈춘다. 원격 기록이 확인된 후 같은 명령으로 다시 조회할 수 있다.
+
+상태에는 지시와 에이전트 결과가 포함된다. 이 디렉터리는 로컬에 보관한다. Phase 2에서 생성한 JSON 인계 파일은 수동 참고용으로 남으며 이 CLI에서 자동으로 가져오지는 않는다. [Phase 3 복구 검증](docs/PHASE-3.md)
 
 - [제품 요구사항](PRD.md)
 - [아키텍처](ARCHITECTURE.md)

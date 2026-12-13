@@ -1,0 +1,194 @@
+import { randomUUID } from 'node:crypto';
+import { closeSync, openSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { ContextSettings, Handoff } from './context.ts';
+import type { Usage } from './runtime.ts';
+
+export type Run = {
+  id: string;
+  cwd: string;
+  prompts: string[];
+  settings: ContextSettings;
+  status: 'ready' | 'completed' | 'needs_review';
+};
+export type Operation = {
+  id: string;
+  kind: 'start' | 'work' | 'compact';
+  input: string;
+  result: string | null;
+  remoteId: string | null;
+  usage: string | null;
+};
+
+function openDatabase(directory: string, name: string) {
+  const path = join(directory, name);
+  closeSync(openSync(path, 'a', 0o600));
+  return new DatabaseSync(path);
+}
+
+export function lockRunner(directory: string) {
+  const lock = openDatabase(directory, 'runner.sqlite');
+  try {
+    lock.exec('BEGIN EXCLUSIVE');
+    return () => lock.close();
+  } catch (error) {
+    lock.close();
+    throw error;
+  }
+}
+
+export class Store {
+  private readonly db: DatabaseSync;
+
+  constructor(directory: string) {
+    this.db = openDatabase(directory, 'workspace.sqlite');
+    try {
+      this.db.exec('PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL');
+      this.write(() => {
+        const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
+        if (version === 1) return;
+        if (version !== 0) throw new Error(`Unsupported workspace schema version ${version}`);
+        this.db.exec(`
+          CREATE TABLE projects (cwd TEXT PRIMARY KEY);
+          CREATE TABLE decisions (id INTEGER PRIMARY KEY, cwd TEXT NOT NULL REFERENCES projects(cwd),
+            body TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+          CREATE TABLE runs (id TEXT PRIMARY KEY, cwd TEXT NOT NULL REFERENCES projects(cwd),
+            prompts TEXT NOT NULL, settings TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ready',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+          CREATE TABLE operations (run_id TEXT NOT NULL REFERENCES runs(id), position INTEGER NOT NULL,
+            id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, input TEXT NOT NULL, result TEXT,
+            remote_id TEXT, usage TEXT, PRIMARY KEY (run_id, position));
+          CREATE TABLE handoffs (run_id TEXT NOT NULL REFERENCES runs(id), previous_thread_id TEXT NOT NULL,
+            stage INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run_id, previous_thread_id));
+          CREATE TABLE events (sequence INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id),
+            method TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+          PRAGMA user_version=1;
+        `);
+      });
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  close() { this.db.close(); }
+
+  private write<T>(action: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = action();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private event(runId: string, method: string, data: object) {
+    this.db.prepare('INSERT INTO events(run_id,method,data) VALUES (?,?,?)')
+      .run(runId, method, JSON.stringify(data));
+  }
+
+  createRun(cwd: string, prompts: string[], settings: ContextSettings): Run {
+    const id = randomUUID();
+    this.write(() => {
+      this.db.prepare('INSERT OR IGNORE INTO projects VALUES (?)').run(cwd);
+      this.db.prepare('INSERT INTO runs(id,cwd,prompts,settings) VALUES (?,?,?,?)')
+        .run(id, cwd, JSON.stringify(prompts), JSON.stringify(settings));
+      this.event(id, 'run/created', {});
+    });
+    return { id, cwd, prompts, settings, status: 'ready' };
+  }
+
+  run(id: string): Run {
+    const row = this.db.prepare('SELECT * FROM runs WHERE id=?').get(id);
+    if (!row) throw new Error(`Unknown run: ${id}`);
+    return {
+      id, cwd: String(row.cwd), prompts: JSON.parse(String(row.prompts)),
+      settings: JSON.parse(String(row.settings)), status: row.status as Run['status'],
+    };
+  }
+
+  setStatus(id: string, status: Run['status'], reason?: string) {
+    this.write(() => {
+      this.db.prepare('UPDATE runs SET status=? WHERE id=?').run(status, id);
+      this.event(id, 'run/status', { status, reason });
+    });
+  }
+
+  addDecision(cwd: string, body: string) {
+    return this.write(() => {
+      this.db.prepare('INSERT OR IGNORE INTO projects VALUES (?)').run(cwd);
+      return Number(this.db.prepare('INSERT INTO decisions(cwd,body) VALUES (?,?)').run(cwd, body).lastInsertRowid);
+    });
+  }
+
+  report(runId?: string) {
+    if (!runId) return {
+      runs: this.db.prepare('SELECT id,cwd,status,created_at FROM runs ORDER BY rowid DESC').all(),
+      decisions: this.db.prepare('SELECT * FROM decisions ORDER BY id').all(),
+    };
+    const { id, cwd, prompts, status, settings } = this.run(runId);
+    return {
+      id, cwd, requirements: prompts, status, settings,
+      decisions: this.db.prepare('SELECT * FROM decisions WHERE cwd=? ORDER BY id').all(cwd),
+      operations: this.db.prepare(`SELECT position,kind,remote_id,result IS NOT NULL AS completed
+        FROM operations WHERE run_id=? ORDER BY position`).all(id),
+      handoffs: this.db.prepare(`SELECT previous_thread_id,stage,
+        json_extract(data, '$.nextThreadId') AS next_thread_id,
+        json_extract(data, '$.resumedTurnId') AS resumed_turn_id
+        FROM handoffs WHERE run_id=?`).all(id),
+      events: this.db.prepare('SELECT sequence,method,data FROM events WHERE run_id=? ORDER BY sequence').all(id),
+    };
+  }
+
+  operation(runId: string, position: number): Operation | undefined {
+    return this.db.prepare(`SELECT id,kind,input,result,remote_id AS remoteId,usage
+      FROM operations WHERE run_id=? AND position=?`).get(runId, position) as Operation | undefined;
+  }
+
+  begin(runId: string, position: number, kind: Operation['kind'], input: string) {
+    const id = randomUUID();
+    this.write(() => {
+      this.db.prepare('INSERT INTO operations(run_id,position,id,kind,input) VALUES (?,?,?,?,?)')
+        .run(runId, position, id, kind, input);
+      this.event(runId, 'operation/prepared', { position, kind });
+    });
+    return id;
+  }
+
+  accept(runId: string, id: string, remoteId: string) {
+    this.write(() => {
+      const changed = this.db.prepare('UPDATE operations SET remote_id=? WHERE id=? AND remote_id IS NULL')
+        .run(remoteId, id);
+      if (changed.changes) this.event(runId, 'operation/accepted', { id, remoteId });
+    });
+  }
+
+  observeUsage(id: string, usage: Usage | null) {
+    this.db.prepare('UPDATE operations SET usage=? WHERE id=?').run(JSON.stringify(usage), id);
+  }
+
+  complete(runId: string, id: string, result: unknown) {
+    this.write(() => {
+      this.db.prepare('UPDATE operations SET result=? WHERE id=?').run(JSON.stringify(result), id);
+      this.event(runId, 'operation/completed', { id });
+    });
+  }
+
+  saveHandoff(runId: string, handoff: Handoff) {
+    const stage = ['prepared', 'thread-created', 'resumed'].indexOf(handoff.state);
+    return this.write(() => {
+      const change = this.db.prepare(`INSERT INTO handoffs VALUES (?,?,?,?)
+        ON CONFLICT(run_id,previous_thread_id) DO UPDATE SET stage=excluded.stage,data=excluded.data
+        WHERE handoffs.stage < excluded.stage`)
+        .run(runId, handoff.previousThreadId, stage, JSON.stringify(handoff));
+      if (change.changes) this.event(runId, 'context/handoffSaved', {
+        state: handoff.state, previousThreadId: handoff.previousThreadId, nextThreadId: handoff.nextThreadId,
+      });
+      return !!change.changes;
+    });
+  }
+}

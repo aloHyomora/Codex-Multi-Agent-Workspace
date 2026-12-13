@@ -1,25 +1,15 @@
-import { mkdtemp, realpath, rename, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { realpath } from 'node:fs/promises';
 import { CodexClient, type RuntimeEvent } from './codex.ts';
 import { Runtime } from './runtime.ts';
-import { ContextManager, contextSettings, type Handoff } from './context.ts';
+import { contextSettings } from './context.ts';
+import { executeRun } from './journal.ts';
+import { Store, lockRunner } from './store.ts';
 
 type Account = { account: { type: string } | null; requiresOpenaiAuth: boolean };
 
 const log = (entry: object) => console.log(JSON.stringify(entry));
 
-async function run() {
-  const args = process.argv.slice(2);
-  const managed = args[0] === '--context';
-  const outputDirectory = managed ? args[1] : undefined;
-  const [directory, ...prompts] = args.slice(managed ? 2 : 0);
-  if (!directory || (!managed && prompts.length > 1) ||
-      (managed && (!outputDirectory || prompts.length === 0)) || prompts.some(prompt => !prompt.trim())) {
-    throw new Error('Usage: node src/main.ts <cwd> [prompt] | --context <state-directory> <cwd> <prompt> [follow-up ...]');
-  }
-
-  const settings = managed && contextSettings(process.env.CONTEXT_THRESHOLD, process.env.CONTEXT_MAX_COMPACTIONS);
-  const cwd = await realpath(directory);
+async function withRuntime(cwd: string, needsModel: boolean, use: (runtime: Runtime) => Promise<void>) {
   const client = new CodexClient(process.env.CODEX_BIN);
   const cancelled = new AbortController();
   const interrupt = () => cancelled.abort(new Error('Interrupted'));
@@ -34,34 +24,61 @@ async function run() {
     await client.initialize();
     const account = await client.request<Account>('account/read', { refreshToken: false });
     log({ accountType: account.account?.type ?? null, requiresOpenaiAuth: account.requiresOpenaiAuth });
-    if (!prompts.length) return;
-    if (account.account?.type !== 'chatgpt') {
+    if (needsModel && account.account?.type !== 'chatgpt') {
       throw new Error('This live probe requires a ChatGPT login to avoid using API-key billing.');
     }
-
-    const runtime = new Runtime(client, cwd, cancelled.signal, log);
-    const stateDirectory = settings && outputDirectory
-      ? await mkdtemp(join(await realpath(outputDirectory), 'context-')) : undefined;
-    const initialThread = await runtime.start();
-    const manager = settings && stateDirectory
-      ? new ContextManager(runtime, initialThread, prompts[0], settings, async (handoff: Handoff) => {
-        const path = join(stateDirectory, `handoff-${handoff.previousThreadId}.json`);
-        const temp = path + '.tmp';
-        await writeFile(temp, JSON.stringify({ cwd, settings, ...handoff }, null, 2) + '\n', { mode: 0o600 });
-        await rename(temp, path);
-        log({ method: 'context/handoffSaved', state: handoff.state, path });
-      }, log)
-      : undefined;
-    for (const [index, prompt] of prompts.entries()) {
-      const threadId = manager?.currentThread() ?? initialThread;
-      const turn = await runtime.work(threadId, prompt);
-      await manager?.checkpoint(threadId, prompt, turn, prompts.slice(index + 1));
-    }
+    await use(new Runtime(client, cwd, cancelled.signal, log));
   } finally {
     process.off('SIGINT', interrupt);
     client.off('event', printEvent);
     client.off('disconnect', disconnected);
     client.close();
+  }
+}
+
+function usage(): never {
+  throw new Error('Usage: node src/main.ts <cwd> [prompt] | --context <state-dir> <cwd> <prompt> [follow-up ...] | --resume <state-dir> <run-id> | --status <state-dir> [run-id] | --decision <state-dir> <cwd> <text>');
+}
+
+async function run() {
+  const [command, ...args] = process.argv.slice(2);
+  if (!command) usage();
+  if (!['--context', '--resume', '--status', '--decision'].includes(command)) {
+    if (command.startsWith('--') || args.length > 1 || (args.length && !args[0].trim())) usage();
+    await withRuntime(await realpath(command), !!args.length, async runtime => {
+      if (args.length) await runtime.work(await runtime.start(), args[0]);
+    });
+    return;
+  }
+
+  const [directory, target, ...values] = args;
+  if (!directory || (!target && command !== '--status') ||
+      (command === '--context' && (!values.length || values.some(value => !value.trim()))) ||
+      (command === '--decision' && (values.length !== 1 || !values[0].trim())) ||
+      (['--resume', '--status'].includes(command) && values.length)) usage();
+  const stateDirectory = await realpath(directory);
+  const unlock = command === '--context' || command === '--resume' ? lockRunner(stateDirectory) : undefined;
+  let store: Store | undefined;
+  try {
+    store = new Store(stateDirectory);
+    if (command === '--status') {
+      log(store.report(target));
+    } else if (command === '--decision') {
+      log({ decisionId: store.addDecision(await realpath(target), values[0]) });
+    } else {
+      const db = store;
+      const saved = command === '--context'
+        ? db.createRun(await realpath(target), values,
+          contextSettings(process.env.CONTEXT_THRESHOLD, process.env.CONTEXT_MAX_COMPACTIONS))
+        : db.run(target);
+      log({ method: 'run/selected', runId: saved.id, status: saved.status });
+      if (saved.status !== 'completed') {
+        await withRuntime(saved.cwd, true, runtime => executeRun(db, saved, runtime, log));
+      }
+    }
+  } finally {
+    store?.close();
+    unlock?.();
   }
 }
 
