@@ -184,6 +184,7 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
 
   const activeProject = state.projects.includes(project) ? project : state.projects[0] ?? '';
   const runs = state.runs.filter(run => run.cwd === activeProject);
+  const reviewReportId = runs.find(run => run.status === "completed" && run.savePmReport)?.id;
   const completed = runs.filter(run => run.status === 'completed').length;
   const active = runs.filter(run => run.id === state.activeId).length;
   const unreviewed = runs.filter(run => ['awaiting_approval', 'needs_review'].includes(run.status)).length;
@@ -357,8 +358,13 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
               const cards = runs.filter(column.check);
               return <section className={'column ' + column.tone} key={column.tone}>
                 <header><i /><h2>{t(column.label)}</h2><span>{cards.length}</span></header>
-                {cards.length ? cards.map(run => <button className={'card ' + (selectedRun?.id === run.id ? 'selected-card' : '')}
-                  key={run.id} onClick={() => { setSelected(run.id); setTab('activity'); }} aria-pressed={selectedRun?.id === run.id}>
+                {cards.length ? cards.map(run => <button className={['card', selectedRun?.id === run.id && 'selected-card',
+                    run.id === reviewReportId && 'review-report-card'].filter(Boolean).join(' ')}
+                  key={run.id} onClick={() => {
+                    setSelected(run.id);
+                    setTab(run.id === reviewReportId ? 'sessions' : 'activity');
+                  }} aria-pressed={selectedRun?.id === run.id}>
+                  {run.id === reviewReportId && <span className="review-report-label">{t('PM report to review')}</span>}
                   <Badge status={run.id === state.activeId ? 'running' : run.status} />
                   <span className="card-title">{run.prompts[0]}</span>
                   <span className="card-agent"><i />{run.agentName}<span>·</span>{t(run.role)}</span>

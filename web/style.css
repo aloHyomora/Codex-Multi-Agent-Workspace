@@ -88,6 +88,9 @@ progress { height: 5px; width: 100%; display: block; accent-color: var(--accent)
 .card { width: 100%; min-width: 0; text-align: left; border: 1px solid #dfe5f1; background: white; border-radius: 9px; padding: 11px; margin-bottom: 7px; display: grid; justify-items: start; gap: 9px; color: var(--ink); }
 .card:last-child { margin-bottom: 0; }
 .card:hover, .card.selected-card { border-color: #7b6ee6; }
+.card.review-report-card { border-color: #5689c5; background: #eff6ff; }
+.card.review-report-card:hover, .card.review-report-card.selected-card { border-color: #174f97; }
+.review-report-label { color: #174f97; font-size: 12px; font-weight: 750; }
 .card-title { font-size: 13px; line-height: 1.4; font-weight: 730; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .card-agent { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; color: var(--muted); font-size: 11px; }
 .card-agent i { width: 6px; height: 6px; border-radius: 50%; background: #9b8df0; }

@@ -45,6 +45,7 @@ const korean: Record<string, string> = {
   "No usage reported": "사용량 정보 없음",
   "Compactions": "압축 횟수",
   "Activity": "실행 기록",
+  "PM report to review": "먼저 볼 PM 보고서",
   "View results": "결과 보기",
   "Download report": "보고서 다운로드",
   "Loading report…": "보고서를 불러오는 중…",
