@@ -144,13 +144,17 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
     finally { setBusy(false); }
   }
 
+  const cloneProject = /^[a-z][a-z0-9+.-]*:\/\//i.test(repositoryPath.trim());
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true); setError('');
     const form = new FormData(event.currentTarget);
     try {
       if (modal === 'project') {
-        const result = await api<{cwd: string}>('/api/projects', { cwd: form.get('cwd') });
+        const result = await (cloneProject
+          ? api<{cwd: string}>('/api/projects/clone', { url: form.get('cwd') })
+          : api<{cwd: string}>('/api/projects', { cwd: form.get('cwd') }));
         selectProject(result.cwd);
       } else {
         const result = await api<{id: string}>('/api/runs', { ...Object.fromEntries(form.entries()),
@@ -326,7 +330,7 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
             </label>}
             <p role="status" hidden={!!repositories?.length}>{discoveryFailed ? t('Could not load local repositories.')
               : repositories ? t('No Git repositories found in ~/dev/github.') : t('Looking for local repositories…')}</p>
-            <label>{t('Local Git repository path')}<input name="cwd" placeholder="/path/to/repository" required
+            <label>{t('Local Git path or GitHub HTTPS URL')}<input name="cwd" placeholder={t('/path/to/repository or https://github.com/owner/repo.git')} required
               value={repositoryPath} onChange={event => setRepositoryPath(event.target.value)} /></label>
           </> : <>
             <label>{t('Goal')}<textarea name="goal" rows={3} maxLength={20000} required autoFocus /></label>
@@ -340,7 +344,7 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
           </>}
           {error && <div className="error" role="alert">{t(error)}</div>}
           <footer><button className="secondary" type="button" disabled={busy} onClick={closeDialog}>{t('Cancel')}</button>
-            <button className="primary" disabled={busy}>{busy ? t('Saving…') : modal === 'project' ? t('Register') : t('Create task')}</button></footer>
+            <button className="primary" disabled={busy}>{busy ? t(modal === 'project' && cloneProject ? 'Cloning…' : 'Saving…') : modal === 'project' ? t(cloneProject ? 'Clone and register' : 'Register') : t('Create task')}</button></footer>
         </form>
       </section>
     </div>}

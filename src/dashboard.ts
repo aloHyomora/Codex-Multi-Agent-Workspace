@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, rmdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,8 +63,40 @@ async function gitRoot(path: string) {
   }
 }
 
+const repositoriesDirectory = join(homedir(), 'dev', 'github');
+
+async function cloneRepository(input: string) {
+  const match = /^https:\/\/github\.com\/([a-z0-9][a-z0-9-]*)\/([a-z0-9_.-]+)\/?$/i.exec(input);
+  const repository = match?.[2].replace(/\.git$/i, '');
+  if (!repository || repository.startsWith('.') || !match) {
+    throw new RequestError(400, 'Enter a GitHub HTTPS repository URL.');
+  }
+  const cwd = join(repositoriesDirectory, repository);
+  await mkdir(repositoriesDirectory, { recursive: true });
+  try {
+    await mkdir(cwd);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new RequestError(409, 'That folder already exists. Choose the local repository or move the existing folder.');
+    }
+    throw error;
+  }
+
+  try {
+    await command('git', ['clone', '--no-recurse-submodules', '--template=', '--',
+      `https://github.com/${match[1]}/${repository}.git`, cwd], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'https' },
+      timeout: 120_000,
+    });
+  } catch {
+    await rmdir(cwd).catch(() => {});
+    throw new RequestError(502, 'Clone failed. Check the repository URL, network, and GitHub access.');
+  }
+  return gitRoot(cwd);
+}
+
 async function localRepositories() {
-  const directory = join(homedir(), 'dev', 'github');
+  const directory = repositoriesDirectory;
   const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
     if (error.code === 'ENOENT') return [];
     throw new RequestError(500, 'Could not load local repositories.');
@@ -284,8 +316,10 @@ async function start() {
       if (request.method === 'POST' && path.startsWith('/api/')) {
         if (request.headers.origin !== origin) throw new RequestError(403, 'Local dashboard origin required.');
         const body = await objectBody(request);
-        if (path === '/api/projects') {
-          const cwd = await gitRoot(field(body, 'cwd', 4096));
+        if (path === '/api/projects' || path === '/api/projects/clone') {
+          const cwd = path.endsWith('/clone')
+            ? await cloneRepository(field(body, 'url', 4096))
+            : await gitRoot(field(body, 'cwd', 4096));
           store.register(cwd);
           broadcast({ type: 'changed', sequence: store.sequence() });
           return json(response, 201, { cwd });
