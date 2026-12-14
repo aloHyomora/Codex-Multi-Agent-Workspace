@@ -1,6 +1,8 @@
 import { roles } from './workflow-types.ts';
 
-export const taskRoles = ['Developer', ...roles.filter(role => role !== 'Developer'), 'Designer'] as const;
+const analysisRoles = ['Visual & Spatial Designer', 'Game Presentation Designer', 'Monetization & Balance Designer'] as const;
+
+export const taskRoles = ['Developer', ...roles.filter(role => role !== 'Developer'), 'Designer', ...analysisRoles] as const;
 
 const designerInstructions = [
   'Act as a time-efficient designer for Blender 3D modeling and 2D design.',
@@ -10,6 +12,33 @@ const designerInstructions = [
   'Report source links when verified, required adaptations, and the quickest practical next step. Use the existing task permissions and report tooling or access limits explicitly.',
 ].join('\n');
 
+const evidenceInstructions = [
+  'Analyze the named game using available public gameplay footage, official information, wikis, and community reports. Use full playthroughs for sequence and short clips for focused scenes. State any source or play-access limits.',
+  'Record source links, video timestamps where available, player actions, observable results, interpretation, and what needs a live test. Distinguish direct observations, secondary reports, hypotheses, and unknowns. Flag version, platform, and region differences.',
+].join('\n');
+
+const analysisInstructions: Record<typeof analysisRoles[number], string> = {
+  'Visual & Spatial Designer': [
+    'Analyze 3D modeling, silhouette, proportions, scale, materials, lighting, color, spatial layout, navigation cues, and HUD readability.',
+    'Compare what players can identify at different distances, across areas, and on different screen sizes where evidence permits. Compare official imagery with normal gameplay.',
+    'Deliver a scene-by-scene visual and spatial analysis tied to what players can recognize and where they know to go next.',
+  ].join('\n'),
+  'Game Presentation Designer': [
+    'Analyze animation, visual effects, camera movement and transitions, sound design, and input-to-feedback timing.',
+    'Trace player input through camera, effects, sound, reward reveal, and return of control. Compare ordinary and rare outcomes and check whether repeated effects interrupt play.',
+    'Distinguish in-game sound, camera and effects from creator edits or added music. Use original game audio where accessible and mark unavailable audio as unverified.',
+  ].join('\n'),
+  'Monetization & Balance Designer': [
+    'Analyze resource sources and sinks, upgrade costs, progression speed, rewards, odds, gates, and the free-versus-paid progression curve.',
+    'Record available products, prices, benefits, and when offers appear. Distinguish shop availability, manual shop visits, and automatic purchase prompts. Record the immediately preceding player action.',
+    'Compare progression at comparable milestones and separate observed prices and odds from estimates. Do not infer actual conversion or revenue from public play.',
+  ].join('\n'),
+};
+
 export function taskRoleOptions(role: string) {
-  return role === 'Designer' ? { developerInstructions: designerInstructions } : undefined;
+  if (role === 'Designer') return { developerInstructions: designerInstructions };
+  const analysisRole = analysisRoles.find(candidate => candidate === role);
+  if (analysisRole) {
+    return { developerInstructions: analysisInstructions[analysisRole] + '\n' + evidenceInstructions };
+  }
 }
