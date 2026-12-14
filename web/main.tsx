@@ -1,3 +1,4 @@
+import { MarkdownResult, SavedReport, reportSummary } from './report-view.js';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { taskRoles } from '../src/task-roles.ts';
@@ -377,6 +378,8 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
               <div><span>{t('Compactions')}</span><strong>{compactions ?? 0} / {selectedRun.settings.maxCompactions}</strong>
                 <small>{selectedRun.settings.threshold}% {t('threshold')}</small></div>
             </div>
+            {selectedRun.status === 'completed' && tab !== 'sessions' &&
+              <button className="primary" onClick={() => setTab('sessions')}>{t('View results')}</button>}
             <div className="tabs">
               <button className={tab === 'activity' ? 'active-tab' : ''} onClick={() => setTab('activity')}>{t('Activity')}</button>
               <button className={tab === 'sessions' ? 'active-tab' : ''} onClick={() => setTab('sessions')}>{t('Sessions & results')}</button>
@@ -391,17 +394,19 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
               </div>
             </div> : <div className="inspect-body">
               <div className="results">
+                <h3>{t('Results')}</h3>
+                {inspected?.reportPath
+                  ? <SavedReport key={selectedRun.id} runId={selectedRun.id} path={inspected.reportPath} t={t}
+                      fallback={reportSummary(inspected.operations.findLast(operation => operation.answer)?.answer ?? '')} />
+                  : inspected?.operations.filter(operation => operation.answer).map(operation =>
+                    <MarkdownResult key={operation.position} text={operation.answer ?? ''} />)}
+                {!inspected?.reportPath && !inspected?.operations.some(operation => operation.answer) && <p>{t('No model results yet.')}</p>}
                 <h3>{t('Sessions')}</h3>
                 {inspected?.operations.filter(operation => operation.kind === 'start').map(operation => <code key={operation.position}>{operation.remoteId ?? t('Pending')}</code>)}
                 {!inspected?.operations.some(operation => operation.kind === 'start') && <p>{t('No sessions yet.')}</p>}
                 {inspected?.handoffs.map(handoff => <p key={handoff.previousThreadId}>{handoff.stage === 2 ? t('Resumed') : t('Pending')}
                   {' · '}{shortId(handoff.previousThreadId)} → {handoff.nextThreadId ? shortId(handoff.nextThreadId) : t('pending')}</p>)}
-                <h3>{t('Results')}</h3>
-                {inspected?.reportPath && <p>{t('Report saved')} <code>{inspected.reportPath}</code></p>}
-                {inspected?.operations.filter(operation => operation.answer).map(operation =>
-                  <div className="output" key={operation.position}>{operation.answer}</div>)}
                 {activity.filter(event => event.method === 'command/result').map(event => <p key={event.sequence}>{activityText(event, t)}</p>)}
-                {!inspected?.operations.some(operation => operation.answer) && <p>{t('No model results yet.')}</p>}
               </div>
             </div>}
           </>}

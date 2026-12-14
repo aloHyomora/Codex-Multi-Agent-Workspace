@@ -184,3 +184,30 @@ textarea { resize: vertical; }
 .project-brief { margin-bottom: 16px; padding: 16px; }
 .project-brief h2 { margin: 0 0 12px; }
 .project-brief form { display: grid; gap: 10px; }
+
+.report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.report-document {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border-top: 1px solid #8493a34d;
+  padding: 12px 0;
+  line-height: 1.65;
+}
+.report-document img { display: block; max-width: 100%; height: auto; border-radius: 6px; }
+.report-document a, .report-actions a { color: #69aefa; text-decoration: underline; }
+.report-document pre, .report-table { max-width: 100%; overflow-x: auto; }
+.report-document table { width: 100%; border-collapse: collapse; }
+.report-document th, .report-document td {
+  border: 1px solid #8493a34d;
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+}

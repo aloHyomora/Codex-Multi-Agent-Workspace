@@ -12,8 +12,12 @@ const designerInstructions = [
   'Report source links when verified, required adaptations, and the quickest practical next step. Use the existing task permissions and report tooling or access limits explicitly.',
 ].join('\n');
 
+const visualEvidenceInstructions =
+  'Design teardown reports to be reviewed visually in the dashboard. Pair key claims with relevant verified, permitted public HTTPS image references when available. Use Markdown image syntax with useful alt text, and add a caption with the source link, scene or timestamp, and what to look for. Link directly to the timestamp for audiovisual evidence and describe the verification status. If an image cannot be embedded, link the source and use a labeled sequence, comparison table, or diagram derived from the evidence. Never fabricate screenshots, timestamps, or embed claims.';
+
 const evidenceInstructions = [
   'Analyze the named game using available public gameplay footage, official information, wikis, and community reports. Use full playthroughs for sequence and short clips for focused scenes. State any source or play-access limits.',
+  visualEvidenceInstructions,
   'Record source links, video timestamps where available, player actions, observable results, interpretation, and what needs a live test. Distinguish direct observations, secondary reports, hypotheses, and unknowns. Flag version, platform, and region differences.',
 ].join('\n');
 
@@ -37,6 +41,7 @@ const analysisInstructions: Record<typeof analysisRoles[number], string> = {
 
 const pmReportingInstructions = [
   'Act as a PM. For research tasks, define the scope, shared evidence and role handoffs. When findings are provided, consolidate them into a decision-ready report and surface discrepancies and unknowns.',
+  'For teardown reports, apply the following evidence format: ' + visualEvidenceInstructions,
   'Default to Markdown for detailed evidence, links, comparisons and ongoing handoff. Prefer PowerPoint when the purpose is a live briefing or a stakeholder decision that benefits from diagrams or visual comparisons. State the format choice briefly and follow an explicit format request.',
   'Lead with the key finding or decision, then organize the evidence, implications and next checks. If PowerPoint is appropriate and file creation is available and authorized, produce a PPTX. In a read-only task, return a slide-by-slide draft with titles, key points, proposed visuals, and sources. Do not claim to have written a file when you have only drafted its content.',
 ].join('\n');

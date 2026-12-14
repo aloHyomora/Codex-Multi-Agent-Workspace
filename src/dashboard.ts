@@ -1,7 +1,8 @@
+import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { mkdir, readdir, readFile, realpath, rmdir, stat } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, realpath, rmdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +29,28 @@ class RequestError extends Error {
   constructor(status: number, message: string) {
     super(message);
     this.status = status;
+  }
+}
+
+async function readSavedReport(cwd: string, name: string, reportPath: string) {
+  try {
+    const directory = join(await realpath(cwd), 'reports');
+    const path = join(directory, name);
+    if (reportPath !== path || await realpath(directory) !== directory) {
+      throw new RequestError(404, 'Report not found.');
+    }
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const metadata = await file.stat();
+      if (!metadata.isFile()) throw new RequestError(404, 'Report not found.');
+      if (metadata.size > 16 * 1024 * 1024) throw new RequestError(413, 'Report is too large.');
+      return await file.readFile();
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    if (error instanceof RequestError) throw error;
+    throw new RequestError(404, 'Report not found.');
   }
 }
 
@@ -240,7 +263,7 @@ async function start() {
 
   const server = createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
-    response.setHeader('Content-Security-Policy', `default-src 'self'; connect-src 'self' ws://127.0.0.1:${port}; frame-ancestors 'none'`);
+    response.setHeader('Content-Security-Policy', `default-src 'self'; connect-src 'self' ws://127.0.0.1:${port}; img-src 'self' https:; frame-ancestors 'none'`);
     try {
       if (request.headers.host !== `127.0.0.1:${port}` || (request.headers.origin && request.headers.origin !== origin)) {
         throw new RequestError(403, 'Local dashboard origin required.');
@@ -294,13 +317,34 @@ async function start() {
           return json(response, 202, { id });
         }
       }
-      const match = /^\/api\/runs\/([\da-f-]{36})(?:\/(pause|resume|approve|reject))?$/.exec(path);
+      const match = /^\/api\/runs\/([\da-f-]{36})(?:\/(pause|resume|approve|reject|report))?$/.exec(path);
       if (match) {
         const [, id, action] = match;
         let run: Run;
         try { run = store.run(id); } catch { throw new RequestError(404, 'Task not found.'); }
         if (request.method === 'GET' && !action) return json(response, 200, store.dashboardRun(id));
-        if (request.method === 'POST' && action) {
+        if (request.method === 'GET' && action === 'report') {
+          const detail = store.dashboardRun(id);
+          const reportPath = typeof detail.reportPath === 'string' ? detail.reportPath : '';
+          const extension = extname(reportPath ?? '');
+          if (run.status !== 'completed' || !['.md', '.pptx'].includes(extension)) {
+            throw new RequestError(404, 'Report not found.');
+          }
+          const name = `pm-${id}${extension}`;
+          const file = await readSavedReport(run.cwd, name, reportPath);
+          if (url.searchParams.get('download') === '1') {
+            response.writeHead(200, {
+              'Content-Type': extension === '.md' ? 'text/markdown; charset=utf-8'
+                : 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+              'Content-Disposition': `attachment; filename="${name}"`,
+              'Cache-Control': 'no-store',
+            });
+            return response.end(file);
+          }
+          if (extension === '.md') return json(response, 200, { markdown: file.toString('utf8') });
+          throw new RequestError(415, 'Use the download link for PowerPoint reports.');
+        }
+        if (request.method === 'POST' && action && action !== 'report') {
           if (request.headers.origin !== origin) throw new RequestError(403, 'Local dashboard origin required.');
           await objectBody(request);
           if (run.workflowId) throw new RequestError(409, 'Control this stage through its workflow.');
