@@ -14,7 +14,7 @@ import { withRuntime } from './session.ts';
 import { lockRunner, Store, type Run } from './store.ts';
 import { executeWorkflow } from './workflow.ts';
 import { roles, type Profile, type Role, type Workflow } from './workflow-types.ts';
-import { taskRoleOptions } from './task-roles.ts';
+import { savesPmReport, taskOptions } from './pm-report.ts';
 import { gitHead } from './worktrees.ts';
 
 type Payload = Record<string, unknown>;
@@ -198,7 +198,7 @@ async function start() {
     store.setStatus(run.id, 'running');
     const log = runtimeLog(run.id);
     void withRuntime(run.cwd, true, runtime => executeRun(store, run, runtime, log, () => job.pause),
-      log, run.model, job.abort.signal, taskRoleOptions(run.role)).catch(error => {
+      log, run.model, job.abort.signal, taskOptions(run)).catch(error => {
       if (store.run(run.id).status !== 'needs_review') {
         store.setStatus(run.id, 'needs_review', String(error.message ?? error).slice(0, 300));
       }
@@ -251,6 +251,10 @@ async function start() {
       if (request.method === 'GET' && path === '/api/state') {
         return json(response, 200, { ...store.dashboard(), activeId: active?.kind === 'run' ? active.id : undefined, activeWorkflow: active?.kind === 'workflow' ? active.id : undefined,
           pausing: active?.pause, sequence: store.sequence(), workflows: store.workflows() });
+      }
+      if (request.method === 'GET' && path === '/api/projects/brief') {
+        const cwd = project(url.searchParams.get('cwd') ?? '');
+        return json(response, 200, store.projectBrief(cwd) ?? { goal: '', instructions: '' });
       }
       if (request.method === 'GET' && path === '/api/projects/discover') {
         return json(response, 200, await localRepositories());
@@ -318,6 +322,12 @@ async function start() {
       if (request.method === 'POST' && path.startsWith('/api/')) {
         if (request.headers.origin !== origin) throw new RequestError(403, 'Local dashboard origin required.');
         const body = await objectBody(request);
+        if (path === '/api/projects/brief') {
+          const cwd = project(field(body, 'cwd', 4096));
+          const brief = { goal: field(body, 'goal', 12000, ''), instructions: field(body, 'instructions', 12000, '') };
+          store.saveProjectBrief(cwd, brief);
+          return json(response, 200, brief);
+        }
         if (path === '/api/projects/unregister') {
           const cwd = field(body, 'cwd', 4096);
           const activeCwd = active?.kind === 'run' ? store.run(active.id).cwd
@@ -355,7 +365,9 @@ async function start() {
         }
         if (path === '/api/workflows') {
           const cwd = project(field(body, 'cwd', 4096));
-          const goal = field(body, 'goal', 20000);
+          const brief = store.projectBrief(cwd);
+          const goal = field(body, 'goal', 20000, '') || brief?.goal;
+          if (!goal) throw new RequestError(400, 'Set a project goal or enter a task request.');
           const developerFollowUps = developerInstructions(body);
           const maxRetries = Number(field(body, 'maxRetries', 4, '1'));
           if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 3) {
@@ -375,7 +387,7 @@ async function start() {
           let base: string;
           try { base = await gitHead(cwd); } catch { throw new RequestError(400, 'The repository must have a base commit.'); }
           const workflow: Workflow = {
-            id: randomUUID(), cwd, goal, base, profiles, maxRetries, developerFollowUps, settings, status: 'ready',
+            id: randomUUID(), cwd, goal, brief, base, profiles, maxRetries, developerFollowUps, settings, status: 'ready',
             stages: {}, approved: false, attempt: 0,
           };
           store.saveWorkflow(workflow);
@@ -384,7 +396,9 @@ async function start() {
         if (path === '/api/runs') {
           const cwd = field(body, 'cwd', 4096);
           if (!store.dashboard().projects.includes(cwd)) throw new RequestError(400, 'Register the project first.');
-          const goal = field(body, 'goal', 20_000);
+          const brief = store.projectBrief(cwd);
+          const goal = field(body, 'goal', 20_000, '') || brief?.goal;
+          if (!goal) throw new RequestError(400, 'Set a project goal or enter a task request.');
           const followUp = field(body, 'followUp', 15_000, '');
           const agentName = field(body, 'agentName', 60, 'Codex') || 'Codex';
           const role = field(body, 'role', 30, 'Developer') || 'Developer';
@@ -393,7 +407,7 @@ async function start() {
           try { settings = contextSettings(field(body, 'threshold', 10, '40'), field(body, 'maxCompactions', 10, '5')); }
           catch (error) { throw new RequestError(400, (error as Error).message); }
           const run = store.createRun(cwd, followUp ? [goal, followUp] : [goal], settings,
-            { agentName, role, model }, body.approval === true);
+            { agentName, role, model }, body.approval === true, undefined, { brief, savePmReport: savesPmReport(cwd, role) });
           return json(response, 201, { id: run.id });
         }
       }

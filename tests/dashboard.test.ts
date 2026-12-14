@@ -97,3 +97,16 @@ test('unregistering a project hides it until re-registration and preserves its r
   assert.deepEqual(store.dashboard().projects, [directory]);
   assert.deepEqual(store.profiles(directory), profiles);
 });
+
+test('project brief is persisted and a run keeps its own brief after later edits', async t => {
+  const { store, directory, agent, calls } = fixture(t);
+  store.register(directory);
+  store.saveProjectBrief(directory, { goal: 'Shared goal', instructions: 'Use evidence' });
+  const brief = store.projectBrief(directory);
+  const run = store.createRun(directory, ['Inspect onboarding'], config, undefined, false, undefined, { brief });
+  store.saveProjectBrief(directory, { goal: 'Later goal', instructions: '' });
+  await executeRun(store, store.run(run.id), agent, () => {});
+  assert.match(calls[1], /Shared goal.*Use evidence.*Inspect onboarding/s);
+  assert.doesNotMatch(calls[1], /Later goal/);
+  assert.equal(store.dashboardRun(run.id).prompts[0], 'Inspect onboarding');
+});

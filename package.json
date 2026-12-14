@@ -12,6 +12,7 @@
     "dashboard": "node src/dashboard.ts"
   },
   "dependencies": {
+    "pptxgenjs": "4.0.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "ws": "8.23.1"

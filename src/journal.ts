@@ -1,3 +1,4 @@
+import { savePmReport } from './pm-report.ts';
 import { ContextManager } from './context.ts';
 import type { Runtime, Usage, WorkTurn } from './runtime.ts';
 import type { Operation, Run, Store } from './store.ts';
@@ -86,17 +87,32 @@ export async function executeRun(store: Store, run: Run, agent: Agent, log: (ent
     store.setStatus(run.id, 'running');
     const journal = new Journal(store, run.id, agent, shouldPause);
     const threadId = await journal.start();
-    const manager = new ContextManager(journal, threadId, run.prompts[0], run.settings, async handoff => {
+    const prompts = [...run.prompts];
+    if (run.brief?.goal || run.brief?.instructions) {
+      prompts[0] = `Project goal: ${run.brief.goal}\nShared instructions: ${run.brief.instructions}\nTask: ${prompts[0]}`;
+    }
+    const manager = new ContextManager(journal, threadId, prompts[0], run.settings, async handoff => {
       if (store.saveHandoff(run.id, handoff)) {
         log({ method: 'context/handoffSaved', runId: run.id, state: handoff.state });
       }
     }, log);
-    for (const [index, prompt] of run.prompts.entries()) {
+    let reportAnswer = '';
+    for (const [index, prompt] of prompts.entries()) {
       const current = manager.currentThread();
       const turn = await journal.work(current, prompt);
-      await manager.checkpoint(current, prompt, turn, run.prompts.slice(index + 1));
+      reportAnswer = turn.finalAnswer ?? turn.answer;
+      await manager.checkpoint(current, prompt, turn, prompts.slice(index + 1));
     }
-    store.setStatus(run.id, shouldPause() ? 'paused' : 'completed');
+    if (shouldPause()) {
+      store.setStatus(run.id, 'paused');
+      return;
+    }
+    if (run.savePmReport) {
+      const path = await savePmReport(run.cwd, run.id, reportAnswer);
+      store.completeReport(run.id, path);
+    } else {
+      store.setStatus(run.id, 'completed');
+    }
   } catch (error) {
     if (error instanceof PauseRequested) {
       store.setStatus(run.id, 'paused');

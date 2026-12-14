@@ -81,7 +81,7 @@ export function WorkflowPane({ cwd, workflows, active, blocked, pausing, sequenc
         <button className="primary" disabled={!completeRoles} onClick={() => { setCreate(!create); setError(''); }}>{t('New workflow')}</button></header>
       {!completeRoles && <p>{t('Add an agent for each of the four roles to start a workflow.')}</p>}
       {create && <form className="workflow-form" onSubmit={add}>
-        <label>{t('Goal')}<textarea name="goal" rows={3} maxLength={20000} autoFocus required /></label>
+        <label>{t('Task-specific request')}<textarea name="goal" rows={3} maxLength={20000} autoFocus /></label>
         <div className="fields">{roles.map(role => <label key={role}>{t(role)}
           <select name={role} required>{profiles.filter(profile => profile.role === role).map(profile =>
             <option value={profile.id} key={profile.id}>{profile.name}</option>)}</select>

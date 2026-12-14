@@ -180,3 +180,7 @@ textarea { resize: vertical; }
 
 .task-example { border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
 .task-example p { margin: 6px 0 10px; color: var(--muted); white-space: pre-wrap; }
+
+.project-brief { margin-bottom: 16px; padding: 16px; }
+.project-brief h2 { margin: 0 0 12px; }
+.project-brief form { display: grid; gap: 10px; }

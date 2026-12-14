@@ -9,7 +9,10 @@ import { defaultPrompts, roles, type Profile, type Workflow } from './workflow-t
 export type RunStatus = 'ready' | 'running' | 'paused' | 'completed' | 'needs_review' | 'awaiting_approval' | 'rejected';
 export type AgentSettings = { agentName: string; role: string; model?: string };
 
-export type Run = AgentSettings & {
+export type ProjectBrief = { goal: string; instructions: string };
+type RunProject = { brief?: ProjectBrief; savePmReport?: boolean };
+
+export type Run = RunProject & AgentSettings & {
   id: string;
   cwd: string;
   prompts: string[];
@@ -53,9 +56,16 @@ export class Store {
       this.db.exec('PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL');
       this.write(() => {
         const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
-        if (version === 4) return;
+        if (version === 5) return;
+        const addProjectBrief = () => this.db.exec(`
+          ALTER TABLE projects ADD COLUMN brief TEXT;
+          ALTER TABLE runs ADD COLUMN project_options TEXT;
+          PRAGMA user_version=5;
+        `);
+        if (version === 4) { addProjectBrief(); return; }
         if (version === 3) {
-          this.db.exec('ALTER TABLE projects ADD COLUMN registered INTEGER NOT NULL DEFAULT 1; PRAGMA user_version=4');
+          this.db.exec('ALTER TABLE projects ADD COLUMN registered INTEGER NOT NULL DEFAULT 1');
+          addProjectBrief();
           return;
         }
         if (version !== 0 && version !== 1 && version !== 2) throw new Error(`Unsupported workspace schema version ${version}`);
@@ -88,8 +98,8 @@ export class Store {
           CREATE TABLE workflow_events (sequence INTEGER PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id),
             status TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
           ALTER TABLE projects ADD COLUMN registered INTEGER NOT NULL DEFAULT 1;
-          PRAGMA user_version=4;
         `);
+        addProjectBrief();
         for (const row of this.db.prepare('SELECT cwd FROM projects').all()) this.seedProfiles(String(row.cwd));
       });
     } catch (error) {
@@ -119,19 +129,19 @@ export class Store {
 
   createRun(cwd: string, prompts: string[], settings: ContextSettings,
     agent: AgentSettings = { agentName: 'Codex', role: 'Developer' }, approval = false,
-    workflow?: { id: string; runId: string; executionCwd: string }): Run {
+    workflow?: { id: string; runId: string; executionCwd: string }, projectOptions?: RunProject): Run {
     const id = workflow?.runId ?? randomUUID();
     const status = approval ? 'awaiting_approval' : 'ready';
     this.write(() => {
       const created = this.db.prepare('INSERT OR IGNORE INTO projects (cwd) VALUES (?)').run(cwd);
       if (created.changes) this.seedProfiles(cwd);
-      this.db.prepare(`INSERT INTO runs(id,cwd,prompts,settings,status,agent_name,role,model,workflow_id,execution_cwd)
-        VALUES (?,?,?,?,?,?,?,?,?,?)`)
+      this.db.prepare(`INSERT INTO runs(id,cwd,prompts,settings,status,agent_name,role,model,workflow_id,execution_cwd,project_options)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
         .run(id, cwd, JSON.stringify(prompts), JSON.stringify(settings), status, agent.agentName, agent.role, agent.model ?? null,
-          workflow?.id ?? null, workflow?.executionCwd ?? null);
+          workflow?.id ?? null, workflow?.executionCwd ?? null, projectOptions ? JSON.stringify(projectOptions) : null);
       this.event(id, 'run/created', { status });
     });
-    return { id, cwd, prompts, settings, status, workflowId: workflow?.id, executionCwd: workflow?.executionCwd, ...agent };
+    return { id, cwd, prompts, settings, status, workflowId: workflow?.id, executionCwd: workflow?.executionCwd, ...agent, ...projectOptions };
   }
 
   register(cwd: string) {
@@ -144,6 +154,15 @@ export class Store {
 
   unregister(cwd: string) {
     return this.db.prepare('UPDATE projects SET registered=0 WHERE cwd=? AND registered=1').run(cwd).changes > 0;
+  }
+
+  projectBrief(cwd: string): ProjectBrief | undefined {
+    const brief = this.db.prepare('SELECT brief FROM projects WHERE cwd=? AND registered=1').get(cwd)?.brief;
+    return typeof brief === 'string' ? JSON.parse(brief) : undefined;
+  }
+
+  saveProjectBrief(cwd: string, brief: ProjectBrief) {
+    this.db.prepare('UPDATE projects SET brief=? WHERE cwd=? AND registered=1').run(JSON.stringify(brief), cwd);
   }
 
   private seedProfiles(cwd: string) {
@@ -237,6 +256,8 @@ export class Store {
     const run = this.run(id);
     return {
       ...run,
+      reportPath: this.db.prepare(`SELECT json_extract(data,'$.path') AS path FROM events
+        WHERE run_id=? AND method='report/saved' ORDER BY sequence DESC LIMIT 1`).get(id)?.path,
       operations: this.db.prepare(`SELECT position,kind,remote_id AS remoteId,result IS NOT NULL AS completed,
         CASE WHEN kind='work' THEN json_extract(result,'$.answer') END AS answer
         FROM operations WHERE run_id=? ORDER BY position`).all(id),
@@ -255,10 +276,19 @@ export class Store {
     return {
       id, cwd: String(row.cwd), prompts: JSON.parse(String(row.prompts)),
       settings: JSON.parse(String(row.settings)), status: row.status as RunStatus, agentName: String(row.agent_name), role: String(row.role),
+      ...(row.project_options ? JSON.parse(String(row.project_options)) as RunProject : {}),
       model: row.model === null ? undefined : String(row.model),
       executionCwd: row.execution_cwd === null ? undefined : String(row.execution_cwd),
       workflowId: row.workflow_id === null ? undefined : String(row.workflow_id),
     };
+  }
+
+  completeReport(id: string, path: string) {
+    this.write(() => {
+      this.db.prepare("UPDATE runs SET status='completed' WHERE id=?").run(id);
+      this.event(id, 'report/saved', { path });
+      this.event(id, 'run/status', { status: 'completed' });
+    });
   }
 
   setStatus(id: string, status: Run['status'], reason?: string) {

@@ -64,6 +64,9 @@ export async function executeWorkflow(store: Store, workflow: Workflow, director
   if (!['ready', 'running', 'paused', 'needs_review'].includes(workflow.status)) return;
   const save = () => store.saveWorkflow(workflow);
   const pausePoint = () => { if (shouldPause()) throw new Paused(); };
+  const goal = workflow.brief?.goal || workflow.brief?.instructions
+    ? `${workflow.goal}\nProject goal: ${workflow.brief.goal}\nShared instructions: ${workflow.brief.instructions}`
+    : workflow.goal;
   const checkouts = new Worktrees(directory, workflow.cwd, workflow.id);
 
   function stage(key: string, role: Role, base?: string): Stage {
@@ -98,7 +101,7 @@ export async function executeWorkflow(store: Store, workflow: Workflow, director
       key.startsWith('verify') ? 'Perform final verification of this exact integrated commit.' : 'Review this integrated checkout for acceptance.',
       'Run at least one relevant local shell check. Use read-only checks or report limitations. Do not edit files.',
       'Report whether the goal and acceptance criteria pass, and explain any failure or missing test.',
-      `Goal: ${workflow.goal}\nPlan: ${plan}`,
+      `Goal: ${goal}\nPlan: ${plan}`,
     ].join('\n'), { outputSchema: reviewSchema })) as Review;
     if (typeof result?.passed !== 'boolean' || typeof result.summary !== 'string') throw new Error('Invalid QA decision');
     if (result.passed && !store.passedCommand(workflow.stages[key].runId)) {
@@ -113,7 +116,7 @@ export async function executeWorkflow(store: Store, workflow: Workflow, director
     if (!entry.base) throw new Error('Missing task checkout base');
     const { cwd } = await checkouts.open(key, entry.base);
     await runAgent(key, 'Developer', cwd, [
-      `Goal: ${workflow.goal}\nPlan: ${plan}\nTask: ${task.title}`,
+      `Goal: ${goal}\nPlan: ${plan}\nTask: ${task.title}`,
       `Only change these exact files: ${JSON.stringify(task.files)}`,
       'Use this isolated checkout. Do not stage, commit, or change worktrees. Summarize what changed and what you checked.',
     ].join('\n'), { write: true }, key.startsWith('dev-') ? (workflow.developerFollowUps ?? []).map(instruction =>
@@ -126,10 +129,10 @@ export async function executeWorkflow(store: Store, workflow: Workflow, director
   save();
   try {
     const plan = await runAgent('plan', 'Planner', workflow.cwd,
-      `Analyze this goal using committed repository state at ${workflow.base}. Do not modify files.\nGoal: ${workflow.goal}`);
+      `Analyze this goal using committed repository state at ${workflow.base}. Do not modify files.\nGoal: ${goal}`);
     if (!workflow.tasks) {
       const allocation = await runAgent('allocate', 'PM', workflow.cwd, [
-        `Goal: ${workflow.goal}\nCommitted base: ${workflow.base}\nPlanner result: ${plan}`,
+        `Goal: ${goal}\nCommitted base: ${workflow.base}\nPlanner result: ${plan}`,
         'Return tasks with short lowercase IDs, exact file paths, and dependencies by task ID. Assign every path to a single task.',
       ].join('\n'), { outputSchema: planSchema });
       workflow.tasks = parseTasks(allocation);

@@ -17,6 +17,7 @@ export type Workflow = {
   id: string;
   cwd: string;
   goal: string;
+  brief?: { goal: string; instructions: string };
   base: string;
   status: 'ready' | 'running' | 'awaiting_approval' | 'rejected' | 'paused' | 'completed' | 'needs_review' | 'failed';
   approved: boolean;

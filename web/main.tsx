@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { taskRoles } from '../src/task-roles.ts';
-import type { Run } from '../src/store.ts';
+import type { ProjectBrief, Run } from '../src/store.ts';
 import type { Workflow } from '../src/workflow-types.ts';
 import { api } from './api.ts';
 import { WorkflowPane } from './workflows.tsx';
@@ -10,6 +10,7 @@ import './style.css';
 
 type Event = { sequence: number; method: string; at: string; data: Record<string, unknown> };
 type Detail = Run & {
+  reportPath?: string;
   operations: { position: number; kind: string; remoteId: string | null; completed: number; answer: string | null }[];
   handoffs: { previousThreadId: string; nextThreadId: string | null; stage: number }[];
   events: Event[];
@@ -20,6 +21,7 @@ type Stream = { type: 'delta'; runId: string; turnId: string; text: string };
 const initial: State = { projects: [], runs: [], workflows: [], sequence: 0 };
 
 const eventLabels: Record<string, string> = {
+  'report/saved': 'Report saved',
   'run/created': 'Task created', 'run/status': 'Task status', 'run/approval': 'Approval decision',
   'run/pauseRequested': 'Pause requested', 'thread/start': 'Session opened', 'thread/resume': 'Session resumed',
   'turn/started': 'Turn started', 'turn/completed': 'Turn finished', 'context/usage': 'Context measured',
@@ -44,6 +46,47 @@ const number = (value: number) => new Intl.NumberFormat('en').format(value);
 function Badge({ status }: { status: Run['status'] }) {
   const t = useTranslation();
   return <span className={'badge ' + status}><i />{statusLabel(t, status)}</span>;
+}
+
+function ProjectBriefForm({ cwd }: { cwd: string }) {
+  const t = useTranslation();
+  const [brief, setBrief] = useState<ProjectBrief>();
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    api<ProjectBrief>('/api/projects/brief?cwd=' + encodeURIComponent(cwd))
+      .then(value => { if (!cancelled) setBrief(value); })
+      .catch(error => { if (!cancelled) setError(error.message); });
+    return () => { cancelled = true; };
+  }, [cwd]);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true); setSaved(false); setError('');
+    try {
+      setBrief(await api<ProjectBrief>('/api/projects/brief', { cwd, ...brief }));
+      setSaved(true);
+    } catch (error) { setError((error as Error).message); }
+    finally { setSaving(false); }
+  }
+
+  return <section className="inspector project-brief" aria-label={t('Project brief')}>
+    <h2>{t('Project brief')}</h2>
+    {brief && <form onSubmit={save}>
+      <label>{t('Project goal')}<textarea value={brief.goal} rows={2} maxLength={12000} disabled={saving}
+        onChange={event => { setBrief({ ...brief, goal: event.target.value }); setSaved(false); }} /></label>
+      <label>{t('Shared instructions')}<textarea value={brief.instructions} rows={3} maxLength={12000} disabled={saving}
+        onChange={event => { setBrief({ ...brief, instructions: event.target.value }); setSaved(false); }} /></label>
+      <div className="workflow-actions">
+        <button className="primary" disabled={saving}>{t(saving ? 'Saving…' : 'Save project brief')}</button>
+        {saved && <span role="status">{t('Project brief saved')}</span>}
+      </div>
+    </form>}
+    {error && <p role="alert">{t(error)}</p>}
+  </section>;
 }
 
 function Dashboard() {
@@ -146,7 +189,7 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
   const hasResearchFindings = runs.some(run => run.status === 'completed' &&
     ['Planner', 'Visual & Spatial Designer', 'Game Presentation Designer', 'Monetization & Balance Designer'].includes(run.role));
   const taskExample = t(taskRole === 'PM' && hasResearchFindings
-    ? 'Consolidate the findings pasted below into a decision-ready report. Default to Markdown or use a slide outline for a briefing. Cite evidence and flag gaps.\n\n[Paste completed role findings here]'
+    ? 'Consolidate the findings pasted below into a decision-ready report. Default to Markdown or PowerPoint for a briefing. Cite evidence and flag gaps.\n\n[Paste completed role findings here]'
     : taskExamples[taskRole]);
 
   function openTaskDialog() {
@@ -274,6 +317,7 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
           </button>}
         </div>
         {error && !modal && <div className="error" role="alert">{t(error)}<button onClick={() => setError('')} aria-label={t('Dismiss error')}>×</button></div>}
+        {activeProject && view === 'board' && <ProjectBriefForm key={activeProject} cwd={activeProject} />}
         {view === 'workflows' ? <WorkflowPane key={activeProject} cwd={activeProject}
           workflows={state.workflows.filter(workflow => workflow.cwd === activeProject)} active={state.activeWorkflow}
           blocked={!!state.activeId} pausing={!!state.pausing} sequence={state.sequence} refresh={refresh} stream={stream} /> : <>
@@ -353,6 +397,7 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
                 {inspected?.handoffs.map(handoff => <p key={handoff.previousThreadId}>{handoff.stage === 2 ? t('Resumed') : t('Pending')}
                   {' · '}{shortId(handoff.previousThreadId)} → {handoff.nextThreadId ? shortId(handoff.nextThreadId) : t('pending')}</p>)}
                 <h3>{t('Results')}</h3>
+                {inspected?.reportPath && <p>{t('Report saved')} <code>{inspected.reportPath}</code></p>}
                 {inspected?.operations.filter(operation => operation.answer).map(operation =>
                   <div className="output" key={operation.position}>{operation.answer}</div>)}
                 {activity.filter(event => event.method === 'command/result').map(event => <p key={event.sequence}>{activityText(event, t)}</p>)}
@@ -390,7 +435,7 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
             <div className="fields"><label>{t('Agent name')}<input name="agentName" defaultValue="Codex" maxLength={60} /></label>
               <label>{t('Role')}<select name="role" value={taskRole}
                 onChange={event => setTaskRole(event.target.value as typeof taskRole)}>{taskRoles.map(role => <option key={role} value={role}>{t(role)}</option>)}</select></label></div>
-            <label>{t('Goal')}<textarea name="goal" rows={3} maxLength={20000} required autoFocus
+            <label>{t('Task-specific request')}<textarea name="goal" rows={3} maxLength={20000} autoFocus
               value={taskGoal} onChange={event => setTaskGoal(event.target.value)}
               aria-describedby={!taskGoal ? 'task-example' : undefined}
               onKeyDown={event => {
@@ -421,7 +466,8 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
 
 function activityText(event: Event, t: Translate) {
   const data = event.data;
-  if (data.reason) return String(data.reason);
+  if (event.method === 'report/saved') return String(data.path);
+  if (data.reason) return t(String(data.reason));
   if (event.method === 'command/result') return t('Shell check') + ' · ' + statusLabel(t, String(data.status)) +
     (typeof data.exitCode === 'number' ? ' · ' + t('exit') + ' ' + data.exitCode : '');
   if (typeof data.status === 'string') return statusLabel(t, data.status);
