@@ -104,6 +104,15 @@ function Dashboard() {
 
 function App({ language, setLanguage }: { language: Language; setLanguage: (language: Language) => void }) {
   const t = useTranslation();
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    try { return localStorage.getItem('workspace-sidebar') !== 'closed'; }
+    catch { return true; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('workspace-sidebar', sidebarOpen ? 'open' : 'closed'); }
+    catch { /* preference is still available for this page */ }
+  }, [sidebarOpen]);
+  const sidebarLabel = t(sidebarOpen ? 'Close sidebar' : 'Open sidebar');
   const [state, setState] = useState(initial);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState('');
@@ -260,8 +269,8 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
     ['Completion', progress + '%', 'completion'],
   ];
 
-  return <div className="shell">
-    <aside className="rail">
+  return <div className={sidebarOpen ? "shell" : "shell sidebar-closed"}>
+    <aside className="rail" id="workspace-sidebar" hidden={!sidebarOpen}>
       <div className="brand"><div className="brand-mark" aria-hidden="true">›_</div><div><strong>Codex</strong><small>{t('WORKSPACE')}</small></div></div>
       <div className="rail-section">
         <span className="rail-label">{t('WORKSPACE')}</span>
@@ -299,7 +308,21 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
       <div className="rail-footer"><i /> {t('Local workspace')}</div>
     </aside>
     <main>
-      <header className="top"><div>{t('Workspace')} <span>/</span> <strong>{activeProject ? title(activeProject) : t('Projects')}</strong></div>
+      <header className="top">
+        <div className="top-start">
+          <button type="button" className="sidebar-toggle" aria-label={sidebarLabel} title={sidebarLabel}
+            aria-controls="workspace-sidebar" aria-expanded={sidebarOpen}
+            onClick={() => {
+              setProjectMenu('');
+              setSidebarOpen(open => !open);
+            }}>
+            <svg width="30" height="28" viewBox="0 0 30 28" fill="none" aria-hidden="true">
+              <rect x="2" y="3" width="26" height="22" rx="6" stroke="currentColor" strokeWidth="2.3" />
+              <path d="M11 3v22" stroke="currentColor" strokeWidth="2.3" />
+            </svg>
+          </button>
+          <div>{t('Workspace')} <span>/</span> <strong>{activeProject ? title(activeProject) : t('Projects')}</strong></div>
+        </div>
         <div className="top-controls">
           <select aria-label={t('Language')} value={language} onChange={event => setLanguage(event.target.value as Language)}>
             <option value="ko" lang="ko">한국어</option>

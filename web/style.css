@@ -18,6 +18,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 .shell { min-height: 100vh; display: grid; grid-template-columns: 222px minmax(0, 1fr); }
 .rail { display: flex; flex-direction: column; background: #171f32; color: #eef1fb; padding: 28px 16px 18px; min-height: 100vh; }
+.rail[hidden] { display: none; }
+.shell.sidebar-closed { grid-template-columns: minmax(0, 1fr); }
 .brand { display: flex; align-items: center; gap: 12px; margin: 0 6px 39px; }
 .brand-mark { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 11px; background: #7c6ff0; color: white; font: 700 22px ui-monospace, monospace; }
 .brand strong, .brand small { display: block; }
@@ -36,6 +38,21 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .rail-footer i { background: #58b6a1; }
 main { min-width: 0; }
 .top { background: #fff; border-bottom: 1px solid var(--line); min-height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 33px; font-size: 13px; color: var(--muted); }
+.top-start { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.top-start > div { min-width: 0; overflow-wrap: anywhere; }
+.sidebar-toggle {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #687184;
+}
+.sidebar-toggle:hover { background: #f0f2f7; color: var(--ink); }
 .top strong { color: var(--ink); }
 .top div > span { color: #8390a5; margin: 0 8px; }
 .connection { border: 1px solid #e4dac7; border-radius: 99px; background: #fff8e9; color: #7d4b12; padding: 5px 9px; white-space: nowrap; display: flex; gap: 6px; align-items: center; font-size: 11px; font-weight: 650; }

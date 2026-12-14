@@ -2,6 +2,8 @@ import { createContext, useContext } from 'react';
 
 const korean: Record<string, string> = {
   "WORKSPACE": "워크스페이스",
+  "Open sidebar": "사이드바 열기",
+  "Close sidebar": "사이드바 닫기",
   "Workspace": "워크스페이스",
   "Task board": "작업 보드",
   "Run activity": "실행 기록",
