@@ -63,3 +63,51 @@ export function reportSummary(answer: string) {
     return '';
   }
 }
+
+type LibraryReport = { id: string; title: string; path: string };
+
+export function ReportLibrary({ cwd, t }: { cwd: string; t: Translate }) {
+  const [reports, setReports] = useState<LibraryReport[]>();
+  const [selected, setSelected] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const open = reports?.find(report => report.id === selected) ?? reports?.[0];
+
+  useEffect(() => {
+    let current = true;
+    if (cwd) api<LibraryReport[]>('/api/projects/reports?cwd=' + encodeURIComponent(cwd)).then(
+      value => { if (current) setReports(value); },
+      reason => { if (current) setError(reason.message); },
+    );
+    return () => { current = false; };
+  }, [cwd]);
+
+  async function remove(id: string) {
+    setBusy(true);
+    setError('');
+    try {
+      await api('/api/projects/reports', { cwd, id, remove: true });
+      setReports(current => current?.filter(report => report.id !== id));
+    } catch (reason) { setError((reason as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  return <section className="inspector report-library">
+    {error && <p role="alert">{t(error)}</p>}
+    {!cwd ? <p>{t('Register a local Git repository to create a task.')}</p>
+      : !reports && !error ? <p role="status">{t('Loading reports…')}</p>
+      : reports?.length === 0 ? <p>{t('Add a completed PM report from its results.')}</p> : null}
+    {open && <>
+      <nav className="report-library-nav" aria-label={t('PM reports')}>
+        {reports?.map(report => <button type="button" className="secondary" key={report.id}
+          aria-pressed={open.id === report.id} onClick={() => setSelected(report.id)}>{report.title}</button>)}
+      </nav>
+      <div className="report-library-body">
+        <button type="button" className="secondary" disabled={busy} onClick={() => void remove(open.id)}>
+          {t('Remove from report library')}
+        </button>
+        <SavedReport key={open.id} runId={open.id} path={open.path} fallback="" t={t} />
+      </div>
+    </>}
+  </section>;
+}

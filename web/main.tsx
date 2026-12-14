@@ -1,5 +1,5 @@
 import { executiveTeardownInstructions, type ReportCheck } from '../src/report-template.ts';
-import { MarkdownResult, SavedReport, reportSummary } from './report-view.js';
+import { MarkdownResult, ReportLibrary, SavedReport, reportSummary } from './report-view.js';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { taskRoles } from '../src/task-roles.ts';
@@ -164,7 +164,7 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
   const [busy, setBusy] = useState(false);
   const [stream, setStream] = useState<Stream>();
   const [tab, setTab] = useState<'activity' | 'sessions'>('activity');
-  const [view, setView] = useState<'board' | 'activity' | 'workflows'>('board');
+  const [view, setView] = useState<'board' | 'activity' | 'workflows' | 'reports'>('board');
   const revision = useRef(0);
 
   async function refresh() {
@@ -318,6 +318,7 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
           setView('activity');
           if (!selectedRun && runs[0]) setSelected(runs[0].id);
         }}><span aria-hidden="true">≋</span> {t('Run activity')}</button>
+        <button className={'nav ' + (view === 'reports' ? 'current' : '')} onClick={() => setView('reports')}><span aria-hidden="true">▤</span> {t('PM reports')}</button>
         <button className={'nav ' + (view === 'workflows' ? 'current' : '')} onClick={() => setView('workflows')}><span aria-hidden="true">⇄</span> {t('Workflows')}</button>
       </div>
       <div className="rail-section">
@@ -373,15 +374,15 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
       <div className="content">
         <div className="heading">
           <div><div className="kicker">{activeProject ? t('PROJECT OVERVIEW') : t('WORKSPACE OVERVIEW')}</div>
-            <h1>{view === 'board' ? t('Task board') : view === 'activity' ? t('Run activity') : t('Workflows')}</h1>
+            <h1>{view === 'board' ? t('Task board') : view === 'activity' ? t('Run activity') : view === 'reports' ? t('PM reports') : t('Workflows')}</h1>
           </div>
-          {(view !== 'workflows' || !activeProject) && <button className="primary" onClick={() => { setError(''); if (activeProject) openTaskDialog(); else setModal('project'); }}>
+          {(view !== 'reports' && (view !== 'workflows' || !activeProject)) && <button className="primary" onClick={() => { setError(''); if (activeProject) openTaskDialog(); else setModal('project'); }}>
             <b aria-hidden="true">+</b> {activeProject ? t('New task') : t('Register project')}
           </button>}
         </div>
         {error && !modal && <div className="error" role="alert">{t(error)}<button onClick={() => setError('')} aria-label={t('Dismiss error')}>×</button></div>}
         {activeProject && view === 'board' && <ProjectBriefForm key={activeProject} cwd={activeProject} />}
-        {view === 'workflows' ? <WorkflowPane key={activeProject} cwd={activeProject}
+        {view === 'reports' ? <ReportLibrary key={activeProject} cwd={activeProject} t={t} /> : view === 'workflows' ? <WorkflowPane key={activeProject} cwd={activeProject}
           workflows={state.workflows.filter(workflow => workflow.cwd === activeProject)} active={state.activeWorkflow}
           blocked={!!state.activeId} pausing={!!state.pausing} sequence={state.sequence} refresh={refresh} stream={stream} /> : <>
         {view === 'board' && <>
@@ -464,6 +465,14 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
                 <h3>{t('Results')}</h3>
                 {Array.isArray(reportChecks) &&
                   <ReportChecks checks={reportChecks} requestedReview={inspected?.reviewReport === true} t={t} />}
+                {inspected?.reportPath && inspected.role === 'PM' && inspected.status === 'completed' &&
+                  <button type="button" className="secondary" onClick={async () => {
+                    try {
+                      await api('/api/projects/reports', { cwd: activeProject, id: inspected.id });
+                      setError('');
+                      setView('reports');
+                    } catch (reason) { setError((reason as Error).message); }
+                  }}>{t('Add to PM reports')}</button>}
                 {inspected?.reportPath
                   ? <SavedReport key={selectedRun.id} runId={selectedRun.id} path={inspected.reportPath} t={t}
                       fallback={reportSummary(inspected.operations.findLast(operation => operation.answer)?.answer ?? '')} />

@@ -276,6 +276,23 @@ async function start() {
         return json(response, 200, { ...store.dashboard(), activeId: active?.kind === 'run' ? active.id : undefined, activeWorkflow: active?.kind === 'workflow' ? active.id : undefined,
           pausing: active?.pause, sequence: store.sequence(), workflows: store.workflows() });
       }
+      if (request.method === 'GET' && path === '/api/projects/reports') {
+        const cwd = project(url.searchParams.get('cwd') ?? '');
+        const ids = store.projectBrief(cwd)?.reportLibrary ?? [];
+        const reports = await Promise.all(ids.map(async id => {
+          const run = store.workflowRun(id);
+          if (!run || run.cwd !== cwd || run.role !== 'PM' || run.status !== 'completed') return null;
+          const detail = store.dashboardRun(id);
+          if (typeof detail.reportPath !== 'string') return null;
+          const extension = extname(detail.reportPath);
+          const fallback = run.prompts[0].split('\n')[0].slice(0, 120);
+          const name = `pm-${id}${extension}`;
+          const bytes = await readSavedReport(cwd, name, detail.reportPath).catch(() => null);
+          const title = extension === '.md' ? bytes?.toString('utf8').match(/^# +(.+)$/m)?.[1]?.trim() : undefined;
+          return { id, title: title || fallback, path: name };
+        }));
+        return json(response, 200, reports.filter(Boolean));
+      }
       if (request.method === 'GET' && path === '/api/projects/brief') {
         const cwd = project(url.searchParams.get('cwd') ?? '');
         return json(response, 200, store.projectBrief(cwd) ?? { goal: '', instructions: '' });
@@ -367,16 +384,32 @@ async function start() {
       if (request.method === 'POST' && path.startsWith('/api/')) {
         if (request.headers.origin !== origin) throw new RequestError(403, 'Local dashboard origin required.');
         const body = await objectBody(request);
+        if (path === '/api/projects/reports') {
+          const cwd = project(field(body, 'cwd', 4096));
+          const id = field(body, 'id', 36);
+          const brief = store.projectBrief(cwd) ?? { goal: '', instructions: '' };
+          const ids = brief.reportLibrary ?? [];
+          if (body.remove === true) {
+            store.saveProjectBrief(cwd, { ...brief, reportLibrary: ids.filter(saved => saved !== id) });
+          } else {
+            const run = store.workflowRun(id);
+            if (!run || run.cwd !== cwd || run.status !== 'completed' || run.role !== 'PM' || !store.dashboardRun(id).reportPath) {
+              throw new RequestError(404, 'Completed PM report not found.');
+            }
+            if (!ids.includes(id)) store.saveProjectBrief(cwd, { ...brief, reportLibrary: [...ids, id] });
+          }
+          return json(response, 200, { id });
+        }
         if (path === '/api/projects/brief') {
           const cwd = project(field(body, 'cwd', 4096));
           const template = field(body, 'template', 30, '');
           if (!['', 'executive-teardown'].includes(template)) throw new RequestError(400, 'Invalid report template.');
-          const previous = store.projectBrief(cwd)?.reportTemplate;
-          const reportTemplate = body.template === undefined ? previous : template === 'executive-teardown'
+          const previous = store.projectBrief(cwd);
+          const reportTemplate = body.template === undefined ? previous?.reportTemplate : template === 'executive-teardown'
             ? { kind: 'executive-teardown' as const,
                 instructions: field(body, 'reportInstructions', 8000, '') || executiveTeardownInstructions }
             : undefined;
-          const brief = { goal: field(body, 'goal', 12000, ''), instructions: field(body, 'instructions', 12000, ''), reportTemplate };
+          const brief = { ...previous, goal: field(body, 'goal', 12000, ''), instructions: field(body, 'instructions', 12000, ''), reportTemplate };
           store.saveProjectBrief(cwd, brief);
           return json(response, 200, brief);
         }

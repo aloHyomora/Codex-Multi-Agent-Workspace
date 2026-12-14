@@ -10,7 +10,7 @@ import { defaultPrompts, roles, type Profile, type Workflow } from './workflow-t
 export type RunStatus = 'ready' | 'running' | 'paused' | 'completed' | 'needs_review' | 'awaiting_approval' | 'rejected';
 export type AgentSettings = { agentName: string; role: string; model?: string };
 
-export type ProjectBrief = { goal: string; instructions: string; reportTemplate?: ReportTemplate };
+export type ProjectBrief = { goal: string; instructions: string; reportTemplate?: ReportTemplate; reportLibrary?: string[] };
 type RunProject = { brief?: ProjectBrief; savePmReport?: boolean; reviewReport?: boolean };
 
 export type Run = RunProject & AgentSettings & {

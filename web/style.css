@@ -247,3 +247,11 @@ textarea { resize: vertical; }
 .report-checks { padding: 10px 14px; margin-bottom: 12px; background: #f4f7fb; border-radius: 8px; }
 .report-checks h4 { margin: 0; }
 .report-checks ul { margin: 6px 0; padding-left: 18px; }
+
+.report-library { min-width: 0; }
+.report-library-nav { display: flex; flex-wrap: wrap; padding: 16px; gap: 8px; border-bottom: 1px solid var(--line); }
+.report-library-nav button { text-align: left; }
+.report-library-nav button[aria-pressed="true"] { background: #edf5ff; border-color: #5689c5; color: #174f97; }
+.report-library-body { max-width: 1050px; margin: auto; padding: 16px; }
+.report-library-body > button { margin-bottom: 12px; }
+.report-library > p { padding: 16px; }
