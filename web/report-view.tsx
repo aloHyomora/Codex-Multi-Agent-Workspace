@@ -5,14 +5,21 @@ import { api } from './api.js';
 
 type Translate = (label: string) => string;
 
+function ReportImage({ src, alt }: { src: string; alt?: string }) {
+  const [failed, setFailed] = useState(false);
+  return failed
+    ? <a href={src} target="_blank" rel="noopener noreferrer">{alt || src}</a>
+    : <img src={src} alt={alt} referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
+}
+
 export function MarkdownResult({ text }: { text: string }) {
   return <article className="report-document">
     <Markdown skipHtml remarkPlugins={[remarkGfm]} components={{
       a: ({ href, children }) => /^https?:\/\//i.test(href ?? '')
         ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
         : <span>{children}</span>,
-      img: ({ src, alt }) => /^https:\/\//i.test(src ?? '')
-        ? <img src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" />
+      img: ({ src, alt }) => src && /^https:\/\//i.test(src ?? '')
+        ? <ReportImage key={src} src={src} alt={alt} />
         : <span>{alt}</span>,
       table: ({ children }) => <div className="report-table"><table>{children}</table></div>,
     }}>{text}</Markdown>
