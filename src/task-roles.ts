@@ -13,7 +13,7 @@ const designerInstructions = [
 ].join('\n');
 
 const visualEvidenceInstructions =
-  'Design teardown reports to be reviewed visually in the dashboard. Pair key claims with relevant verified, permitted public HTTPS image references when available. Use Markdown image syntax with useful alt text, and add a caption with the source link, scene or timestamp, and what to look for. Link directly to the timestamp for audiovisual evidence and describe the verification status. If an image cannot be embedded, link the source and use a labeled sequence, comparison table, or diagram derived from the evidence. Never fabricate screenshots, timestamps, or embed claims.';
+  'Lead teardown reports with the decision, the evidence, and the next test. Highlight key insights as bold Markdown blockquotes in the form > **핵심 인사이트 · conclusion** so the dashboard renders them in blue. Design teardown reports to be reviewed visually in the dashboard. Pair key claims with relevant verified, permitted public HTTPS image references when available. Use Markdown image syntax with useful alt text, and add a caption with the source link, scene or timestamp, and what to look for. Link directly to the timestamp for audiovisual evidence and describe the verification status. If an image cannot be embedded, link the source and use a labeled sequence, comparison table, or diagram derived from the evidence. Never fabricate screenshots, timestamps, or embed claims.';
 
 const evidenceInstructions = [
   'Analyze the named game using available public gameplay footage, official information, wikis, and community reports. Use full playthroughs for sequence and short clips for focused scenes. State any source or play-access limits.',

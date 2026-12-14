@@ -211,3 +211,12 @@ textarea { resize: vertical; }
   text-align: left;
   vertical-align: top;
 }
+
+.report-document blockquote {
+  margin: 16px 0;
+  padding: 1px 14px;
+  border-left: 3px solid #377ac2;
+  background: #edf5ff;
+  border-radius: 0 6px 6px 0;
+}
+.report-document blockquote strong { color: #174f97; }
