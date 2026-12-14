@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 
 import type { Run } from './store.ts';
 import type { RuntimeOptions } from './runtime.ts';
+import { checkExecutiveReport } from './report-template.ts';
 import { taskRoleOptions } from './task-roles.ts';
 
 const PptxGenJS = createRequire(import.meta.url)('pptxgenjs') as typeof import('pptxgenjs')['default'];
@@ -32,11 +33,16 @@ const reportSchema = {
 export function taskOptions(run: Run): RuntimeOptions | undefined {
   const role = taskRoleOptions(run.role);
   if (!run.savePmReport || !role) return role;
+  const template = run.brief?.reportTemplate;
+  const reportingRequirements = template
+    ? '\nProject report template (write the report as Markdown):\n' + template.instructions +
+      '\nBefore submission check for a bold key insight blockquote, at least one HTTP(S) evidence link, and a final ## Reference section. Review the substance yourself: explain why evidence changes a decision and note unsupported claims.'
+    : '';
   return {
     outputSchema: reportSchema,
     developerInstructions: role.developerInstructions + '\n' +
       'The workspace saves your structured final answer as a real file. Choose md by default. Choose pptx for a requested presentation or when a live decision briefing clearly benefits from slides. ' +
-      'For md supply a complete Korean Markdown report and leave slides empty. For pptx supply a concise Markdown summary and 1–15 slides, with at most 5 short points and 3 source URLs per slide. Supply meaningful titles and cite only evidence you used.',
+      'For md supply a complete Korean Markdown report and leave slides empty. For pptx supply a concise Markdown summary and 1–15 slides, with at most 5 short points and 3 source URLs per slide. Supply meaningful titles and cite only evidence you used.' + reportingRequirements,
   };
 }
 
@@ -52,6 +58,12 @@ function parseReport(text: string): Report {
     throw new Error('The PowerPoint report must contain 1–15 slides with concise points and sources.');
   }
   return value;
+}
+
+export function reportChecks(run: Run, answer: string) {
+  if (!run.brief?.reportTemplate) return [];
+  const report = parseReport(answer);
+  return [{ label: 'Markdown report', passed: report.format === 'md' }, ...checkExecutiveReport(report.markdown)];
 }
 
 export function savesPmReport(cwd: string, role: string) {

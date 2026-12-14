@@ -1,3 +1,4 @@
+import { executiveTeardownInstructions, type ReportCheck } from '../src/report-template.ts';
 import { MarkdownResult, SavedReport, reportSummary } from './report-view.js';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -16,7 +17,7 @@ type Detail = Run & {
   handoffs: { previousThreadId: string; nextThreadId: string | null; stage: number }[];
   events: Event[];
 };
-type State = { projects: string[]; runs: Run[]; workflows: Workflow[]; activeId?: string; activeWorkflow?: string; pausing?: boolean; sequence: number };
+type State = { projects: string[]; runs: Run[]; workflows: Workflow[]; reviewReports?: string[]; activeId?: string; activeWorkflow?: string; pausing?: boolean; sequence: number };
 type Repository = { name: string; cwd: string };
 type Stream = { type: 'delta'; runId: string; turnId: string; text: string };
 const initial: State = { projects: [], runs: [], workflows: [], sequence: 0 };
@@ -49,6 +50,19 @@ function Badge({ status }: { status: Run['status'] }) {
   return <span className={'badge ' + status}><i />{statusLabel(t, status)}</span>;
 }
 
+function ReportChecks({ checks, requestedReview, t }: {
+  checks: ReportCheck[]; requestedReview: boolean; t: Translate;
+}) {
+  if (!checks.length) return null;
+  return <section className="report-checks" aria-label={t('Report format checks')}>
+    <h4>{t('Report format checks')}</h4>
+    <ul>{checks.map(check => <li key={check.label}>
+      {t(check.label)} · {t(check.passed ? 'Passed' : 'Needs correction')}
+    </li>)}</ul>
+    {requestedReview && checks.some(check => !check.passed) && <p>{t('Correct the format before final review.')}</p>}
+  </section>;
+}
+
 function ProjectBriefForm({ cwd }: { cwd: string }) {
   const t = useTranslation();
   const [brief, setBrief] = useState<ProjectBrief>();
@@ -68,7 +82,8 @@ function ProjectBriefForm({ cwd }: { cwd: string }) {
     event.preventDefault();
     setSaving(true); setSaved(false); setError('');
     try {
-      setBrief(await api<ProjectBrief>('/api/projects/brief', { cwd, ...brief }));
+      setBrief(await api<ProjectBrief>('/api/projects/brief', { cwd, ...brief,
+        template: brief?.reportTemplate?.kind ?? '', reportInstructions: brief?.reportTemplate?.instructions ?? '' }));
       setSaved(true);
     } catch (error) { setError((error as Error).message); }
     finally { setSaving(false); }
@@ -81,6 +96,26 @@ function ProjectBriefForm({ cwd }: { cwd: string }) {
         onChange={event => { setBrief({ ...brief, goal: event.target.value }); setSaved(false); }} /></label>
       <label>{t('Shared instructions')}<textarea value={brief.instructions} rows={3} maxLength={12000} disabled={saving}
         onChange={event => { setBrief({ ...brief, instructions: event.target.value }); setSaved(false); }} /></label>
+      <details className="report-template" open={brief.reportTemplate ? true : undefined}>
+        <summary>{t('Report template')}</summary>
+        <label>{t('PM report format')}
+          <select value={brief.reportTemplate?.kind ?? ''} disabled={saving} onChange={event => {
+            setBrief({ ...brief, reportTemplate: event.target.value
+              ? { kind: 'executive-teardown', instructions: executiveTeardownInstructions } : undefined });
+            setSaved(false);
+          }}>
+            <option value="">{t('No template')}</option>
+            <option value="executive-teardown">{t('Executive teardown report')}</option>
+          </select>
+        </label>
+        {brief.reportTemplate && <label>{t('Report instructions')}
+          <textarea rows={5} maxLength={8000} disabled={saving} value={brief.reportTemplate.instructions}
+            onChange={event => {
+              setBrief({ ...brief, reportTemplate: { kind: 'executive-teardown', instructions: event.target.value } });
+              setSaved(false);
+            }} />
+        </label>}
+      </details>
       <div className="workflow-actions">
         <button className="primary" disabled={saving}>{t(saving ? 'Saving…' : 'Save project brief')}</button>
         {saved && <span role="status">{t('Project brief saved')}</span>}
@@ -184,12 +219,15 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
 
   const activeProject = state.projects.includes(project) ? project : state.projects[0] ?? '';
   const runs = state.runs.filter(run => run.cwd === activeProject);
-  const reviewReportId = runs.find(run => run.status === "completed" && run.savePmReport)?.id;
+  const publishedReports = new Set(state.reviewReports);
+  const reviewReportId = (runs.find(run => publishedReports.has(run.id)) ??
+    runs.find(run => run.status === 'completed' && run.savePmReport && run.reviewReport === undefined))?.id;
   const completed = runs.filter(run => run.status === 'completed').length;
   const active = runs.filter(run => run.id === state.activeId).length;
   const unreviewed = runs.filter(run => ['awaiting_approval', 'needs_review'].includes(run.status)).length;
   const selectedRun = runs.find(run => run.id === selected);
   const inspected = selectedRun && detail?.id === selectedRun.id ? detail : undefined;
+  const reportChecks = inspected?.events.find(event => event.method === 'report/saved')?.data.checks;
   const progress = runs.length ? Math.round(completed * 100 / runs.length) : 0;
   const latestUsage = inspected?.events.findLast(event => event.method === 'context/usage' || event.method === 'thread/tokenUsage/updated')?.data.usage as
     { tokens: number; window: number; percent: number } | null | undefined;
@@ -248,7 +286,7 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
         selectProject(result.cwd);
       } else {
         const result = await api<{id: string}>('/api/runs', { ...Object.fromEntries(form.entries()),
-          cwd: activeProject, approval: form.has('approval') });
+          cwd: activeProject, approval: form.has('approval'), reviewReport: form.has('reviewReport') });
         setSelected(result.id);
         setTab('activity');
       }
@@ -424,6 +462,8 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
             </div> : <div className="inspect-body">
               <div className="results">
                 <h3>{t('Results')}</h3>
+                {Array.isArray(reportChecks) &&
+                  <ReportChecks checks={reportChecks} requestedReview={inspected?.reviewReport === true} t={t} />}
                 {inspected?.reportPath
                   ? <SavedReport key={selectedRun.id} runId={selectedRun.id} path={inspected.reportPath} t={t}
                       fallback={reportSummary(inspected.operations.findLast(operation => operation.answer)?.answer ?? '')} />
@@ -469,6 +509,9 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
             <div className="fields"><label>{t('Agent name')}<input name="agentName" defaultValue="Codex" maxLength={60} /></label>
               <label>{t('Role')}<select name="role" value={taskRole}
                 onChange={event => setTaskRole(event.target.value as typeof taskRole)}>{taskRoles.map(role => <option key={role} value={role}>{t(role)}</option>)}</select></label></div>
+            {taskRole === 'PM' && <label className="checkbox">
+              <input type="checkbox" name="reviewReport" /> {t('Submit as final report for review')}
+            </label>}
             <label>{t('Task-specific request')}<textarea name="goal" rows={3} maxLength={20000} autoFocus
               value={taskGoal} onChange={event => setTaskGoal(event.target.value)}
               aria-describedby={!taskGoal ? 'task-example' : undefined}

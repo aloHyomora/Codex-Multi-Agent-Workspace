@@ -1,4 +1,4 @@
-import { savePmReport } from './pm-report.ts';
+import { reportChecks, savePmReport } from './pm-report.ts';
 import { ContextManager } from './context.ts';
 import type { Runtime, Usage, WorkTurn } from './runtime.ts';
 import type { Operation, Run, Store } from './store.ts';
@@ -108,8 +108,9 @@ export async function executeRun(store: Store, run: Run, agent: Agent, log: (ent
       return;
     }
     if (run.savePmReport) {
+      const checks = reportChecks(run, reportAnswer);
       const path = await savePmReport(run.cwd, run.id, reportAnswer);
-      store.completeReport(run.id, path);
+      store.completeReport(run.id, path, checks, run.reviewReport === true && checks.every(check => check.passed));
     } else {
       store.setStatus(run.id, 'completed');
     }

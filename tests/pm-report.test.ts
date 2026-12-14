@@ -38,3 +38,35 @@ test('PM completion publishes Markdown and PowerPoint files in the project', asy
   }
   assert.equal((await readdir(join(directory, 'reports'))).length, 2);
 });
+
+test('only a final submission that passes the template checks is marked for review', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'workspace-report-review-'));
+  const store = new Store(directory);
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  store.register(directory);
+  store.saveProjectBrief(directory, { goal: '', instructions: '', reportTemplate: {
+    kind: 'executive-teardown', instructions: 'Explain the user decision.',
+  } });
+  const valid = '# Analysis\n\n> **핵심 인사이트 · 결론**\n\n## Reference\n\n[Source](https://example.com)';
+  const visible = [];
+  for (const [markdown, reviewReport] of [[valid, true], [valid, false], ['# Draft', true]] as const) {
+    const run = store.createRun(directory, ['Report'], { threshold: 40, maxCompactions: 5 },
+      { agentName: 'PM', role: 'PM' }, false, undefined,
+      { savePmReport: true, reviewReport, brief: store.projectBrief(directory) });
+    assert.match(taskOptions(store.run(run.id))?.developerInstructions ?? '', /Explain the user decision/);
+    const answer = JSON.stringify({ format: 'md', title: 'Analysis', markdown, slides: [] });
+    await executeRun(store, run, {
+      async start() { return 'thread'; },
+      async attach() {},
+      async work() { return { id: 'turn', answer, usage: null }; },
+      async compact() { throw Error('unexpected compaction'); },
+      async recoverTurn() { throw Error('unexpected recovery'); },
+    }, () => {});
+    const saved = store.dashboardRun(run.id).events.find(event => event.method === 'report/saved');
+    assert.ok(saved);
+    assert.equal(saved.data.checks.length, 4);
+    assert.equal(saved.data.reviewReady, markdown === valid && reviewReport);
+    if (markdown === valid && reviewReport) visible.push(run.id);
+  }
+  assert.deepEqual(store.dashboard().reviewReports, visible);
+});

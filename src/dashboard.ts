@@ -15,6 +15,7 @@ import { withRuntime } from './session.ts';
 import { lockRunner, Store, type Run } from './store.ts';
 import { executeWorkflow } from './workflow.ts';
 import { roles, type Profile, type Role, type Workflow } from './workflow-types.ts';
+import { executiveTeardownInstructions } from './report-template.ts';
 import { savesPmReport, taskOptions } from './pm-report.ts';
 import { gitHead } from './worktrees.ts';
 
@@ -368,7 +369,14 @@ async function start() {
         const body = await objectBody(request);
         if (path === '/api/projects/brief') {
           const cwd = project(field(body, 'cwd', 4096));
-          const brief = { goal: field(body, 'goal', 12000, ''), instructions: field(body, 'instructions', 12000, '') };
+          const template = field(body, 'template', 30, '');
+          if (!['', 'executive-teardown'].includes(template)) throw new RequestError(400, 'Invalid report template.');
+          const previous = store.projectBrief(cwd)?.reportTemplate;
+          const reportTemplate = body.template === undefined ? previous : template === 'executive-teardown'
+            ? { kind: 'executive-teardown' as const,
+                instructions: field(body, 'reportInstructions', 8000, '') || executiveTeardownInstructions }
+            : undefined;
+          const brief = { goal: field(body, 'goal', 12000, ''), instructions: field(body, 'instructions', 12000, ''), reportTemplate };
           store.saveProjectBrief(cwd, brief);
           return json(response, 200, brief);
         }
@@ -450,8 +458,10 @@ async function start() {
           let settings;
           try { settings = contextSettings(field(body, 'threshold', 10, '40'), field(body, 'maxCompactions', 10, '5')); }
           catch (error) { throw new RequestError(400, (error as Error).message); }
+          const reviewReport = role === 'PM' && body.reviewReport === true;
+          const savePmReport = role === 'PM' && (!!brief?.reportTemplate || reviewReport || savesPmReport(cwd, role));
           const run = store.createRun(cwd, followUp ? [goal, followUp] : [goal], settings,
-            { agentName, role, model }, body.approval === true, undefined, { brief, savePmReport: savesPmReport(cwd, role) });
+            { agentName, role, model }, body.approval === true, undefined, { brief, savePmReport, reviewReport });
           return json(response, 201, { id: run.id });
         }
       }

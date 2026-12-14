@@ -3,14 +3,15 @@ import { closeSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ContextSettings, Handoff } from './context.ts';
+import type { ReportCheck, ReportTemplate } from './report-template.ts';
 import type { Usage, WorkTurn } from './runtime.ts';
 import { defaultPrompts, roles, type Profile, type Workflow } from './workflow-types.ts';
 
 export type RunStatus = 'ready' | 'running' | 'paused' | 'completed' | 'needs_review' | 'awaiting_approval' | 'rejected';
 export type AgentSettings = { agentName: string; role: string; model?: string };
 
-export type ProjectBrief = { goal: string; instructions: string };
-type RunProject = { brief?: ProjectBrief; savePmReport?: boolean };
+export type ProjectBrief = { goal: string; instructions: string; reportTemplate?: ReportTemplate };
+type RunProject = { brief?: ProjectBrief; savePmReport?: boolean; reviewReport?: boolean };
 
 export type Run = RunProject & AgentSettings & {
   id: string;
@@ -232,6 +233,8 @@ export class Store {
 
   dashboard() {
     return {
+      reviewReports: this.db.prepare(`SELECT run_id FROM events WHERE method='report/saved'
+        AND json_extract(data,'$.reviewReady')=1`).all().map(row => String(row.run_id)),
       projects: this.db.prepare('SELECT cwd FROM projects WHERE registered=1 ORDER BY cwd').all().map(row => String(row.cwd)),
       runs: this.db.prepare('SELECT id FROM runs WHERE workflow_id IS NULL ORDER BY rowid DESC').all().map(row => this.run(String(row.id))),
     };
@@ -283,10 +286,10 @@ export class Store {
     };
   }
 
-  completeReport(id: string, path: string) {
+  completeReport(id: string, path: string, checks: ReportCheck[], reviewReady: boolean) {
     this.write(() => {
       this.db.prepare("UPDATE runs SET status='completed' WHERE id=?").run(id);
-      this.event(id, 'report/saved', { path });
+      this.event(id, 'report/saved', { path, checks, reviewReady });
       this.event(id, 'run/status', { status: 'completed' });
     });
   }
