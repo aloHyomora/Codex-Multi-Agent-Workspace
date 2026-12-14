@@ -53,7 +53,11 @@ export class Store {
       this.db.exec('PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL');
       this.write(() => {
         const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
-        if (version === 3) return;
+        if (version === 4) return;
+        if (version === 3) {
+          this.db.exec('ALTER TABLE projects ADD COLUMN registered INTEGER NOT NULL DEFAULT 1; PRAGMA user_version=4');
+          return;
+        }
         if (version !== 0 && version !== 1 && version !== 2) throw new Error(`Unsupported workspace schema version ${version}`);
         if (version === 0) this.db.exec(`
           CREATE TABLE projects (cwd TEXT PRIMARY KEY);
@@ -83,7 +87,8 @@ export class Store {
           CREATE TABLE workflows (id TEXT PRIMARY KEY, cwd TEXT NOT NULL REFERENCES projects(cwd), data TEXT NOT NULL);
           CREATE TABLE workflow_events (sequence INTEGER PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id),
             status TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-          PRAGMA user_version=3;
+          ALTER TABLE projects ADD COLUMN registered INTEGER NOT NULL DEFAULT 1;
+          PRAGMA user_version=4;
         `);
         for (const row of this.db.prepare('SELECT cwd FROM projects').all()) this.seedProfiles(String(row.cwd));
       });
@@ -118,7 +123,7 @@ export class Store {
     const id = workflow?.runId ?? randomUUID();
     const status = approval ? 'awaiting_approval' : 'ready';
     this.write(() => {
-      const created = this.db.prepare('INSERT OR IGNORE INTO projects VALUES (?)').run(cwd);
+      const created = this.db.prepare('INSERT OR IGNORE INTO projects (cwd) VALUES (?)').run(cwd);
       if (created.changes) this.seedProfiles(cwd);
       this.db.prepare(`INSERT INTO runs(id,cwd,prompts,settings,status,agent_name,role,model,workflow_id,execution_cwd)
         VALUES (?,?,?,?,?,?,?,?,?,?)`)
@@ -131,9 +136,14 @@ export class Store {
 
   register(cwd: string) {
     this.write(() => {
-      const created = this.db.prepare('INSERT OR IGNORE INTO projects VALUES (?)').run(cwd);
+      const created = this.db.prepare('INSERT OR IGNORE INTO projects (cwd) VALUES (?)').run(cwd);
       if (created.changes) this.seedProfiles(cwd);
+      else this.db.prepare('UPDATE projects SET registered=1 WHERE cwd=? AND registered=0').run(cwd);
     });
+  }
+
+  unregister(cwd: string) {
+    return this.db.prepare('UPDATE projects SET registered=0 WHERE cwd=? AND registered=1').run(cwd).changes > 0;
   }
 
   private seedProfiles(cwd: string) {
@@ -203,7 +213,7 @@ export class Store {
 
   dashboard() {
     return {
-      projects: this.db.prepare('SELECT cwd FROM projects ORDER BY cwd').all().map(row => String(row.cwd)),
+      projects: this.db.prepare('SELECT cwd FROM projects WHERE registered=1 ORDER BY cwd').all().map(row => String(row.cwd)),
       runs: this.db.prepare('SELECT id FROM runs WHERE workflow_id IS NULL ORDER BY rowid DESC').all().map(row => this.run(String(row.id))),
     };
   }
@@ -260,7 +270,7 @@ export class Store {
 
   addDecision(cwd: string, body: string) {
     return this.write(() => {
-      const created = this.db.prepare('INSERT OR IGNORE INTO projects VALUES (?)').run(cwd);
+      const created = this.db.prepare('INSERT OR IGNORE INTO projects (cwd) VALUES (?)').run(cwd);
       if (created.changes) this.seedProfiles(cwd);
       return Number(this.db.prepare('INSERT INTO decisions(cwd,body) VALUES (?,?)').run(cwd, body).lastInsertRowid);
     });

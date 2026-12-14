@@ -193,6 +193,7 @@ async function start() {
   }
 
   function launch(run: Run) {
+    project(run.cwd);
     const { job, release } = claim(run.id, 'run');
     store.setStatus(run.id, 'running');
     const log = runtimeLog(run.id);
@@ -205,6 +206,7 @@ async function start() {
   }
 
   function launchWorkflow(workflow: Workflow) {
+    project(workflow.cwd);
     const { job, release } = claim(workflow.id, 'workflow');
     void executeWorkflow(store, workflow, directory, async (run, options) => {
       const log = runtimeLog(run.id);
@@ -316,6 +318,15 @@ async function start() {
       if (request.method === 'POST' && path.startsWith('/api/')) {
         if (request.headers.origin !== origin) throw new RequestError(403, 'Local dashboard origin required.');
         const body = await objectBody(request);
+        if (path === '/api/projects/unregister') {
+          const cwd = field(body, 'cwd', 4096);
+          const activeCwd = active?.kind === 'run' ? store.run(active.id).cwd
+            : active ? store.workflow(active.id)?.cwd : undefined;
+          if (activeCwd === cwd) throw new RequestError(409, 'Pause the active project before unregistering it.');
+          if (!store.unregister(cwd)) throw new RequestError(404, 'Project is not registered.');
+          broadcast({ type: 'changed', sequence: store.sequence() });
+          return json(response, 200, { cwd });
+        }
         if (path === '/api/projects' || path === '/api/projects/clone') {
           const cwd = path.endsWith('/clone')
             ? await cloneRepository(field(body, 'url', 4096))

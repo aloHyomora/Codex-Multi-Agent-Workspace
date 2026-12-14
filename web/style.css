@@ -173,3 +173,7 @@ textarea { resize: vertical; }
 .top .top-controls { display: flex; align-items: center; gap: 8px; }
 .top .top-controls > span { margin: 0; }
 .top-controls select { width: auto; padding: 4px 8px; }
+
+.project-row { position: relative; }
+.project-menu { position: absolute; left: 8px; top: 100%; z-index: 3; }
+.project-menu button { white-space: nowrap; box-shadow: 0 4px 12px #0003; }

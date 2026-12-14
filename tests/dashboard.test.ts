@@ -84,3 +84,16 @@ test('replayed context milestones do not duplicate dashboard events', t => {
   assert.equal(events.filter(event => event.method === 'context/rotationCompleted').length, 1);
   assert.equal(events.filter(event => event.method === 'thread/tokenUsage/updated').length, 2);
 });
+
+test('unregistering a project hides it until re-registration and preserves its records', t => {
+  const { store, directory } = fixture(t);
+  const run = store.createRun(directory, ['preserve this task'], config);
+  const profiles = store.profiles(directory);
+  assert.equal(store.unregister(directory), true);
+  assert.equal(store.unregister(directory), false);
+  assert.deepEqual(store.dashboard().projects, []);
+  assert.deepEqual(store.run(run.id).prompts, ['preserve this task']);
+  store.register(directory);
+  assert.deepEqual(store.dashboard().projects, [directory]);
+  assert.deepEqual(store.profiles(directory), profiles);
+});

@@ -52,6 +52,7 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
   const [state, setState] = useState(initial);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState('');
+  const [projectMenu, setProjectMenu] = useState('');
   const [project, setProject] = useState('');
   const [selected, setSelected] = useState('');
   const [detail, setDetail] = useState<Detail>();
@@ -137,6 +138,16 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
   function selectProject(cwd: string) {
     setProject(cwd); setSelected(''); setDetail(undefined); setView('board'); setError('');
   }
+  async function unregisterProject(cwd: string) {
+    setProjectMenu('');
+    setError('');
+    try {
+      await api('/api/projects/unregister', { cwd });
+      if (cwd === activeProject) selectProject('');
+      await refresh();
+    } catch (error) { setError((error as Error).message); }
+  }
+
   async function action(id: string, command: string) {
     setBusy(true); setError('');
     try { await api('/api/runs/' + id + '/' + command, {}); await refresh(); }
@@ -194,8 +205,26 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
       </div>
       <div className="rail-section">
         <div className="rail-projects"><span className="rail-label">{t('PROJECTS')}</span><button aria-label={t('Register project')} className="rail-add" onClick={() => { setError(''); setModal('project'); }}>+</button></div>
-        {state.projects.map(path => <button key={path} title={path} onClick={() => selectProject(path)}
-          className={'nav project ' + (activeProject === path ? 'selected-project' : '')}><i />{title(path)}</button>)}
+        {state.projects.map(path => <div key={path} className="project-row" onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setProjectMenu(current => current === path ? '' : current);
+        }} onKeyDown={event => {
+          if (event.key === 'Escape' && projectMenu === path) { event.preventDefault(); setProjectMenu(''); }
+        }}>
+          <button title={path} onClick={() => { setProjectMenu(''); selectProject(path); }}
+            aria-expanded={projectMenu === path}
+            onContextMenu={event => { event.preventDefault(); setProjectMenu(path); }}
+            onKeyDown={event => {
+              if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                event.preventDefault(); setProjectMenu(path);
+              }
+            }}
+            className={'nav project ' + (activeProject === path ? 'selected-project' : '')}><i />{title(path)}</button>
+          {projectMenu === path && <div className="project-menu">
+            <button type="button" className="secondary" autoFocus onClick={() => void unregisterProject(path)}>
+              {t('Unregister project')}
+            </button>
+          </div>}
+        </div>)}
         {!state.projects.length && <button className="nav" onClick={() => { setError(''); setModal('project'); }}>+ {t('Register a project')}</button>}
       </div>
       <div className="rail-footer"><i /> {t('Local workspace')}</div>
