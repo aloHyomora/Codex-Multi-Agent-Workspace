@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 
 import type { Run } from './store.ts';
 import type { RuntimeOptions } from './runtime.ts';
-import { checkExecutiveReport } from './report-template.ts';
+import { checkExecutiveReport, executiveReportEditorialStandards } from './report-template.ts';
 import { taskRoleOptions } from './task-roles.ts';
 
 const PptxGenJS = createRequire(import.meta.url)('pptxgenjs') as typeof import('pptxgenjs')['default'];
@@ -36,7 +36,8 @@ export function taskOptions(run: Run): RuntimeOptions | undefined {
   const template = run.brief?.reportTemplate;
   const reportingRequirements = template
     ? '\nProject report template (write the report as Markdown):\n' + template.instructions +
-      '\nBefore submission check for a bold key insight blockquote, at least one HTTP(S) evidence link, and a final ## Reference section. Review the substance yourself: explain why evidence changes a decision and note unsupported claims.'
+      (template.instructions.includes(executiveReportEditorialStandards) ? '' : '\n' + executiveReportEditorialStandards) +
+      '\nBefore submission check for a bold key insight blockquote, at least one HTTP(S) evidence link, an embedded image in each section, and a final ## Reference section. Review the substance yourself: explain why evidence changes a decision and note unsupported claims.'
     : '';
   return {
     outputSchema: reportSchema,

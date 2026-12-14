@@ -54,6 +54,7 @@ const korean: Record<string, string> = {
   "Report format checks": "보고서 형식 확인",
   "Markdown report": "Markdown 보고서",
   "Highlighted insight": "강조한 핵심 인사이트",
+  "Image in each section": "모든 소제목에 본문 이미지",
   "Evidence link": "근거 링크",
   "Reference as final section": "마지막 절에 Reference",
   "Passed": "통과",

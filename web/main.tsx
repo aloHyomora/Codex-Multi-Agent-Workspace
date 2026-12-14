@@ -58,6 +58,7 @@ function ReportChecks({ checks, requestedReview, t }: {
     <h4>{t('Report format checks')}</h4>
     <ul>{checks.map(check => <li key={check.label}>
       {t(check.label)} · {t(check.passed ? 'Passed' : 'Needs correction')}
+      {!!check.details?.length && <ul>{check.details.map((detail, index) => <li key={index}>{detail}</li>)}</ul>}
     </li>)}</ul>
     {requestedReview && checks.some(check => !check.passed) && <p>{t('Correct the format before final review.')}</p>}
   </section>;

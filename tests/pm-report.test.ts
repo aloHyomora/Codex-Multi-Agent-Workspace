@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Store } from '../src/store.ts';
 import { executeRun } from '../src/journal.ts';
+import { checkExecutiveReport } from '../src/report-template.ts';
 import { taskOptions } from '../src/pm-report.ts';
 
 test('PM completion publishes Markdown and PowerPoint files in the project', async t => {
@@ -47,7 +48,7 @@ test('only a final submission that passes the template checks is marked for revi
   store.saveProjectBrief(directory, { goal: '', instructions: '', reportTemplate: {
     kind: 'executive-teardown', instructions: 'Explain the user decision.',
   } });
-  const valid = '# Analysis\n\n> **핵심 인사이트 · 결론**\n\n## Reference\n\n[Source](https://example.com)';
+  const valid = '# Analysis\n\n> **핵심 인사이트 · 결론**\n\n## Reference\n\n![Example](images/capture.webp)\n\n[Source](https://example.com)';
   const visible = [];
   for (const [markdown, reviewReport] of [[valid, true], [valid, false], ['# Draft', true]] as const) {
     const run = store.createRun(directory, ['Report'], { threshold: 40, maxCompactions: 5 },
@@ -64,9 +65,27 @@ test('only a final submission that passes the template checks is marked for revi
     }, () => {});
     const saved = store.dashboardRun(run.id).events.find(event => event.method === 'report/saved');
     assert.ok(saved);
-    assert.equal(saved.data.checks.length, 4);
+    assert.equal(saved.data.checks.length, 5);
     assert.equal(saved.data.reviewReady, markdown === valid && reviewReport);
     if (markdown === valid && reviewReport) visible.push(run.id);
   }
   assert.deepEqual(store.dashboard().reviewReports, visible);
+});
+
+test('image checklist distinguishes embedded images, plain links, and code examples', () => {
+  const markdown = [
+    '# Report',
+    '## Findings',
+    '### Onboarding',
+    '![Entry screen](https://example.com/entry.webp)',
+    '### Ranking',
+    '[Ranking](https://example.com/rank.webp)',
+    '~~~md',
+    '![Example](https://example.com/example.png)',
+    '~~~',
+    '## Reference',
+    '![Source screenshot](images/source.png)',
+  ].join('\n');
+  const check = checkExecutiveReport(markdown).find(result => result.label === 'Image in each section');
+  assert.deepEqual(check, { label: 'Image in each section', passed: false, details: ['Ranking'] });
 });
