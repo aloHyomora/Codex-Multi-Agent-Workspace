@@ -33,9 +33,13 @@ class RequestError extends Error {
   }
 }
 
-async function readSavedReport(cwd: string, name: string, reportPath: string) {
+const reportImageTypes: Record<string, string> = {
+  '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+};
+
+async function readSavedReport(cwd: string, name: string, reportPath: string, subdirectory = '') {
   try {
-    const directory = join(await realpath(cwd), 'reports');
+    const directory = join(await realpath(cwd), 'reports', subdirectory);
     const path = join(directory, name);
     if (reportPath !== path || await realpath(directory) !== directory) {
       throw new RequestError(404, 'Report not found.');
@@ -334,6 +338,18 @@ async function start() {
           }
           return json(response, 202, { id });
         }
+      }
+      const reportImage = /^\/api\/runs\/([\da-f-]{36})\/report\/images\/([a-z0-9][a-z0-9_-]{0,99}\.(?:webp|png|jpe?g|gif))$/i.exec(path);
+      if (request.method === 'GET' && reportImage) {
+        const [, id, name] = reportImage;
+        const run = store.workflowRun(id);
+        if (!run || run.status !== 'completed') throw new RequestError(404, 'Report not found.');
+        const { reportPath } = store.dashboardRun(id);
+        if (typeof reportPath !== 'string' || !reportPath.endsWith('.md')) throw new RequestError(404, 'Report not found.');
+        const root = await realpath(run.cwd);
+        const file = await readSavedReport(run.cwd, name, join(root, 'reports', 'images', name), 'images');
+        response.writeHead(200, { 'Content-Type': reportImageTypes[extname(name).toLowerCase()], 'Cache-Control': 'no-store' });
+        return response.end(file);
       }
       const match = /^\/api\/runs\/([\da-f-]{36})(?:\/(pause|resume|approve|reject|report))?$/.exec(path);
       if (match) {

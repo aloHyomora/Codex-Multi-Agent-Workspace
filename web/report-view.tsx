@@ -12,15 +12,18 @@ function ReportImage({ src, alt }: { src: string; alt?: string }) {
     : <img src={src} alt={alt} referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
 }
 
-export function MarkdownResult({ text }: { text: string }) {
+export function MarkdownResult({ text, reportEndpoint }: { text: string; reportEndpoint?: string }) {
   return <article className="report-document">
     <Markdown skipHtml remarkPlugins={[remarkGfm]} components={{
       a: ({ href, children }) => /^https?:\/\//i.test(href ?? '')
         ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
         : <span>{children}</span>,
-      img: ({ src, alt }) => src && /^https:\/\//i.test(src ?? '')
-        ? <ReportImage key={src} src={src} alt={alt} />
-        : <span>{alt}</span>,
+      img: ({ src, alt }) => {
+        const attachment = src && /^images\/([a-z0-9][a-z0-9_-]{0,99}\.(?:webp|png|jpe?g|gif))$/i.exec(src);
+        const url = attachment && reportEndpoint ? reportEndpoint + '/images/' + attachment[1]
+          : src && /^https:\/\//i.test(src) ? src : undefined;
+        return url ? <ReportImage key={url} src={url} alt={alt} /> : <span>{alt}</span>;
+      },
       table: ({ children }) => <div className="report-table"><table>{children}</table></div>,
     }}>{text}</Markdown>
   </article>;
@@ -51,7 +54,7 @@ export function SavedReport({ runId, path, fallback, t }: {
     </div>
     {failed && <p role="status">{t('Could not load the saved report.')}</p>}
     {!report && !failed && markdownFile && <p role="status">{t('Loading report…')}</p>}
-    {markdown && <MarkdownResult text={markdown} />}
+    {markdown && <MarkdownResult text={markdown} reportEndpoint={endpoint} />}
   </>;
 }
 
