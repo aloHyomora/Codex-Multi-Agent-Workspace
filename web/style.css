@@ -177,3 +177,6 @@ textarea { resize: vertical; }
 .project-row { position: relative; }
 .project-menu { position: absolute; left: 8px; top: 100%; z-index: 3; }
 .project-menu button { white-space: nowrap; box-shadow: 0 4px 12px #0003; }
+
+.task-example { border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.task-example p { margin: 6px 0 10px; color: var(--muted); white-space: pre-wrap; }

@@ -26,6 +26,17 @@ const eventLabels: Record<string, string> = {
   'context/compactionCompleted': 'Context compacted', 'context/rotationCompleted': 'Session handed off',
   'context/handoffSaved': 'Handoff saved', 'command/result': 'Shell check finished',
 };
+const taskExamples: Record<(typeof taskRoles)[number], string> = {
+  Developer: 'Inspect [component] and propose the smallest implementation plan for [goal]. List affected files and verification steps.',
+  Planner: 'Analyze [game] from first launch to the first area unlock using [gameplay link]. Map the core loop, gates, and risks to verify.',
+  PM: 'Plan the teardown of [game] using [source links]. Select a shared playthrough, assign roles, and outline the report.',
+  QA: 'Check [finding] against [evidence]. List what can be reproduced, gaps, and the next verification steps.',
+  Designer: 'Find reusable assets for [scene]. Compare fit, license, attribution, and integration effort before proposing custom work.',
+  'Visual & Spatial Designer': 'Review [gameplay link] for [game]. Compare silhouettes, 3D modeling, color, navigation cues, and HUD readability. Cite timestamps.',
+  'Game Presentation Designer': 'Review one ordinary and one rare catch in [gameplay link]. Track input, camera, effects, sound, and return of control with timestamps.',
+  'Monetization & Balance Designer': 'Trace early income, upgrades, and paid offers in [game] using [sources]. Compare free and paid progression at the same milestone.',
+};
+
 const title = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path;
 const shortId = (id: string) => id.slice(-8);
 const number = (value: number) => new Intl.NumberFormat('en').format(value);
@@ -60,6 +71,8 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
   const [repositories, setRepositories] = useState<Repository[]>();
   const [discoveryFailed, setDiscoveryFailed] = useState(false);
   const [repositoryPath, setRepositoryPath] = useState('');
+  const [taskRole, setTaskRole] = useState<(typeof taskRoles)[number]>('Developer');
+  const [taskGoal, setTaskGoal] = useState('');
   const [busy, setBusy] = useState(false);
   const [stream, setStream] = useState<Stream>();
   const [tab, setTab] = useState<'activity' | 'sessions'>('activity');
@@ -129,6 +142,18 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
   const compactions = inspected?.events.findLast(event => typeof event.data.compactions === 'number')?.data.compactions as number | undefined;
   const runtimeModel = inspected?.events.findLast(event => typeof event.data.model === 'string')?.data.model as string | undefined;
   const activity = inspected?.events.filter(event => eventLabels[event.method]) ?? [];
+
+  const hasResearchFindings = runs.some(run => run.status === 'completed' &&
+    ['Planner', 'Visual & Spatial Designer', 'Game Presentation Designer', 'Monetization & Balance Designer'].includes(run.role));
+  const taskExample = t(taskRole === 'PM' && hasResearchFindings
+    ? 'Consolidate the findings pasted below into a decision-ready report. Default to Markdown or use a slide outline for a briefing. Cite evidence and flag gaps.\n\n[Paste completed role findings here]'
+    : taskExamples[taskRole]);
+
+  function openTaskDialog() {
+    setTaskRole('Developer');
+    setTaskGoal('');
+    setModal('task');
+  }
 
   function closeDialog() {
     setModal(undefined);
@@ -244,7 +269,7 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
           <div><div className="kicker">{activeProject ? t('PROJECT OVERVIEW') : t('WORKSPACE OVERVIEW')}</div>
             <h1>{view === 'board' ? t('Task board') : view === 'activity' ? t('Run activity') : t('Workflows')}</h1>
           </div>
-          {(view !== 'workflows' || !activeProject) && <button className="primary" onClick={() => { setError(''); setModal(activeProject ? 'task' : 'project'); }}>
+          {(view !== 'workflows' || !activeProject) && <button className="primary" onClick={() => { setError(''); if (activeProject) openTaskDialog(); else setModal('project'); }}>
             <b aria-hidden="true">+</b> {activeProject ? t('New task') : t('Register project')}
           </button>}
         </div>
@@ -362,10 +387,24 @@ function App({ language, setLanguage }: { language: Language; setLanguage: (lang
             <label>{t('Local Git path or GitHub HTTPS URL')}<input name="cwd" placeholder={t('/path/to/repository or https://github.com/owner/repo.git')} required
               value={repositoryPath} onChange={event => setRepositoryPath(event.target.value)} /></label>
           </> : <>
-            <label>{t('Goal')}<textarea name="goal" rows={3} maxLength={20000} required autoFocus /></label>
-            <label>{t('Follow-up')} <small>{t('Optional')}</small><textarea name="followUp" rows={2} maxLength={15000} /></label>
             <div className="fields"><label>{t('Agent name')}<input name="agentName" defaultValue="Codex" maxLength={60} /></label>
-              <label>{t('Role')}<select name="role" defaultValue="Developer">{taskRoles.map(role => <option key={role} value={role}>{t(role)}</option>)}</select></label></div>
+              <label>{t('Role')}<select name="role" value={taskRole}
+                onChange={event => setTaskRole(event.target.value as typeof taskRole)}>{taskRoles.map(role => <option key={role} value={role}>{t(role)}</option>)}</select></label></div>
+            <label>{t('Goal')}<textarea name="goal" rows={3} maxLength={20000} required autoFocus
+              value={taskGoal} onChange={event => setTaskGoal(event.target.value)}
+              aria-describedby={!taskGoal ? 'task-example' : undefined}
+              onKeyDown={event => {
+                if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey
+                  && !event.nativeEvent.isComposing && !taskGoal) {
+                  event.preventDefault(); setTaskGoal(taskExample);
+                }
+              }} /></label>
+            {!taskGoal && <div id="task-example" className="task-example">
+              <strong>{t('Example prompt')}</strong>
+              <p>{taskExample}</p>
+              <button type="button" className="secondary" onClick={() => setTaskGoal(taskExample)}>{t('Use example (Tab)')}</button>
+            </div>}
+            <label>{t('Follow-up')} <small>{t('Optional')}</small><textarea name="followUp" rows={2} maxLength={15000} /></label>
             <label>{t('Model')}<input name="model" placeholder={t('Codex default')} maxLength={100} /></label>
             <div className="fields"><label>{t('Context threshold (%)')}<input name="threshold" type="number" min="0.01" max="100" step="any" defaultValue="40" required /></label>
               <label>{t('Compaction limit')}<input name="maxCompactions" type="number" min="0" step="1" defaultValue="5" required /></label></div>

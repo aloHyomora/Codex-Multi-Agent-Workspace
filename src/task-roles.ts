@@ -35,7 +35,14 @@ const analysisInstructions: Record<typeof analysisRoles[number], string> = {
   ].join('\n'),
 };
 
+const pmReportingInstructions = [
+  'Act as a PM. For research tasks, define the scope, shared evidence and role handoffs. When findings are provided, consolidate them into a decision-ready report and surface discrepancies and unknowns.',
+  'Default to Markdown for detailed evidence, links, comparisons and ongoing handoff. Prefer PowerPoint when the purpose is a live briefing or a stakeholder decision that benefits from diagrams or visual comparisons. State the format choice briefly and follow an explicit format request.',
+  'Lead with the key finding or decision, then organize the evidence, implications and next checks. If PowerPoint is appropriate and file creation is available and authorized, produce a PPTX. In a read-only task, return a slide-by-slide draft with titles, key points, proposed visuals, and sources. Do not claim to have written a file when you have only drafted its content.',
+].join('\n');
+
 export function taskRoleOptions(role: string) {
+  if (role === 'PM') return { developerInstructions: pmReportingInstructions };
   if (role === 'Designer') return { developerInstructions: designerInstructions };
   const analysisRole = analysisRoles.find(candidate => candidate === role);
   if (analysisRole) {
